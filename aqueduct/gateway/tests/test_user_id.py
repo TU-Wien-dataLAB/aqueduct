@@ -152,10 +152,12 @@ class TestUserId(GatewayIntegrationTestCase):
         self.assertEqual(req.user_id, user_id)
 
     @override_settings(MCP_ENABLE_DNS_REBINDING_PROTECTION=False)
-    @patch("gateway.views.mcp.get_mcp_config")
+    @patch("gateway.config.get_mcp_config")
     @patch("gateway.views.mcp._relay")
     def test_mcp_with_user_id_in_body(self, mock_relay, mock_get_mcp_config):
-        mock_get_mcp_config.return_value = {"test_mcp_server": {"url": self.mock_server.base_url}}
+        mock_get_mcp_config.return_value = {
+            "test-server": {"id": "test-server", "url": self.mock_server.base_url}
+        }
         mock_relay.return_value = JsonResponse({"jsonrpc": "2.0", "id": 0, "result": {}})
 
         user_id = "testuser"
@@ -166,7 +168,7 @@ class TestUserId(GatewayIntegrationTestCase):
             "params": {"name": "echo", "arguments": {"message": "test"}},
             "user_id": user_id,
         }
-        mcp_url = reverse("gateway:mcp_server", kwargs={"name": "test_mcp_server"})
+        mcp_url = reverse("gateway:mcp_server", kwargs={"name": "test-server"})
 
         headers = {**self.headers, "Mcp-Method": "tools/call"}
         resp = self.client.post(
@@ -190,7 +192,8 @@ class TestUserId(GatewayIntegrationTestCase):
         }
         url = reverse("gateway:mcp_server", kwargs={"name": "test-server"})
         with patch(
-            "gateway.views.mcp.get_mcp_config", return_value={"test-server": {"url": server.url}}
+            "gateway.config.get_mcp_config",
+            return_value={"test-server": {"id": "test-server", "url": server.url}},
         ):
             resp = self.client.post(
                 url,

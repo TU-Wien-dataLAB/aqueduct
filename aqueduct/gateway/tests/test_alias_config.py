@@ -17,7 +17,7 @@ from gateway.config import (
 from gateway.decorators.body import resolve_alias
 from gateway.tests.utils import _build_chat_headers
 from gateway.tests.utils.base import GatewayIntegrationTestCase
-from management.models import Org, Request, Token
+from management.models import AccessEffect, AccessRule, Org, Request, Resource, ResourceKind
 
 
 class ModelResolutionTest(SimpleTestCase):
@@ -58,7 +58,7 @@ class ModelResolutionTest(SimpleTestCase):
             await view(None, pydantic_model={"model": "backend-1"})
         self.assertEqual(seen, ["backend-1"])
 
-    def test_deployment_id_does_not_change_auth_or_metadata_policy(self):
+    def test_deployment_id_does_not_change_metadata_policy(self):
         config = {
             "model_list": [
                 {
@@ -72,13 +72,7 @@ class ModelResolutionTest(SimpleTestCase):
                 }
             ]
         }
-        with (
-            patch("gateway.config.get_router_config", return_value=config),
-            patch.object(Token, "model_exclusion_list", return_value=["public"]),
-        ):
-            token = Token()
-            self.assertTrue(token.model_excluded("alias"))
-            self.assertFalse(token.model_excluded("backend-1"))
+        with patch("gateway.config.get_router_config", return_value=config):
             self.assertEqual(get_model_request_limit_multiplier("backend-1"), 1.0)
             self.assertTrue(get_model_supports_response_format("backend-1"))
 
@@ -103,7 +97,7 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4.1-nano",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["main", "coding"]},
+                    "model_info": {"id": "gpt-4.1-nano", "aliases": ["main", "coding"]},
                 },
                 {
                     "model_name": "text-embedding-ada-002",
@@ -111,7 +105,11 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/text-embedding-ada-002",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"mode": "embedding", "aliases": ["embedding"]},
+                    "model_info": {
+                        "id": "text-embedding-ada-002",
+                        "mode": "embedding",
+                        "aliases": ["embedding"],
+                    },
                 },
             ]
         }
@@ -148,7 +146,7 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4.1-nano",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["main"]},
+                    "model_info": {"id": "gpt-4.1-nano", "aliases": ["main"]},
                 },
                 {
                     "model_name": "text-embedding-ada-002",
@@ -156,7 +154,10 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/text-embedding-ada-002",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["main"]},  # Duplicate!
+                    "model_info": {
+                        "id": "text-embedding-ada-002",
+                        "aliases": ["main"],
+                    },  # Duplicate!
                 },
             ]
         }
@@ -188,7 +189,10 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4.1-nano",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["main", "coding", "default", "primary"]},
+                    "model_info": {
+                        "id": "gpt-4.1-nano",
+                        "aliases": ["main", "coding", "default", "primary"],
+                    },
                 }
             ]
         }
@@ -222,7 +226,7 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4.1-nano",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["Main"]},  # Capital M
+                    "model_info": {"id": "gpt-4.1-nano", "aliases": ["Main"]},  # Capital M
                 },
                 {
                     "model_name": "text-embedding-ada-002",
@@ -230,7 +234,10 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/text-embedding-ada-002",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["main"]},  # Lowercase m
+                    "model_info": {
+                        "id": "text-embedding-ada-002",
+                        "aliases": ["main"],
+                    },  # Lowercase m
                 },
             ]
         }
@@ -270,7 +277,11 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4.1-nano",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["main"], "request_limit_multiplier": 2},
+                    "model_info": {
+                        "id": "gpt-4.1-nano",
+                        "aliases": ["main"],
+                        "request_limit_multiplier": 2,
+                    },
                 },
                 {
                     "model_name": "gpt-4o",
@@ -278,7 +289,7 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4o",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["default"]},
+                    "model_info": {"id": "gpt-4o", "aliases": ["default"]},
                 },
             ]
         }
@@ -304,7 +315,11 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4.1-nano",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["main"], "request_limit_multiplier": 1.5},
+                    "model_info": {
+                        "id": "gpt-4.1-nano",
+                        "aliases": ["main"],
+                        "request_limit_multiplier": 1.5,
+                    },
                 }
             ]
         }
@@ -327,7 +342,7 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4o",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["default"]},
+                    "model_info": {"id": "gpt-4o", "aliases": ["default"]},
                 }
             ]
         }
@@ -350,7 +365,11 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4.1-nano",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["main"], "request_limit_multiplier": 2},
+                    "model_info": {
+                        "id": "gpt-4.1-nano",
+                        "aliases": ["main"],
+                        "request_limit_multiplier": 2,
+                    },
                 }
             ]
         }
@@ -374,7 +393,7 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4o",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["default"]},
+                    "model_info": {"id": "gpt-4o", "aliases": ["default"]},
                 }
             ]
         }
@@ -397,7 +416,7 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-image-1",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"supports_response_format": False},
+                    "model_info": {"id": "gpt-image-1", "supports_response_format": False},
                 }
             ]
         }
@@ -419,7 +438,7 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/dall-e-2",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["image"]},
+                    "model_info": {"id": "dall-e-2", "aliases": ["image"]},
                 }
             ]
         }
@@ -441,7 +460,11 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-image-1",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["img"], "supports_response_format": False},
+                    "model_info": {
+                        "id": "gpt-image-1",
+                        "aliases": ["img"],
+                        "supports_response_format": False,
+                    },
                 }
             ]
         }
@@ -464,7 +487,7 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4o",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["default"]},
+                    "model_info": {"id": "gpt-4o", "aliases": ["default"]},
                 }
             ]
         }
@@ -486,7 +509,11 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4.1-nano",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["main"], "request_limit_multiplier": 2.0},
+                    "model_info": {
+                        "id": "gpt-4.1-nano",
+                        "aliases": ["main"],
+                        "request_limit_multiplier": 2.0,
+                    },
                 },
                 {
                     "model_name": "gpt-4o",
@@ -494,7 +521,7 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/gpt-4o",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"aliases": ["default"]},
+                    "model_info": {"id": "gpt-4o", "aliases": ["default"]},
                 },
                 {
                     "model_name": "text-embedding-ada-002",
@@ -502,7 +529,11 @@ class ModelAliasConfigValidationTest(SimpleTestCase):
                         "model": "openai/text-embedding-ada-002",
                         "api_key": "os.environ/OPENAI_API_KEY",
                     },
-                    "model_info": {"mode": "embedding", "request_limit_multiplier": 0.5},
+                    "model_info": {
+                        "id": "text-embedding-ada-002",
+                        "mode": "embedding",
+                        "request_limit_multiplier": 0.5,
+                    },
                 },
             ]
         }
@@ -740,14 +771,16 @@ class ModelAliasRoutingTest(GatewayIntegrationTestCase):
                     f"but first alias returned {first_status}",
                 )
 
-    def test_excluded_model_alias_rejected(self):
+    def test_denied_model_alias_rejected(self):
         """
-        Test that aliases for excluded models are rejected.
+        Test that aliases for denied models are rejected.
         """
-        # Exclude the main model for the organization
-        org = Org.objects.get(name="E060")
-        org.add_excluded_model(self.model)
-        org.save()
+        # Deny the main model for the organization
+        AccessRule.objects.create(
+            resource=Resource.objects.get(kind=ResourceKind.MODEL, name=self.model),
+            effect=AccessEffect.DENY,
+            org=Org.objects.get(name="E060"),
+        )
 
         messages = [{"role": "user", "content": "Test"}]
 
@@ -775,14 +808,14 @@ class ModelAliasRoutingTest(GatewayIntegrationTestCase):
         self.assertEqual(
             response_actual.status_code,
             404,
-            f"Expected 404 for excluded model, got {response_actual.status_code}",
+            f"Expected 404 for denied model, got {response_actual.status_code}",
         )
 
-        # Alias should also be rejected since it resolves to excluded model
+        # Alias should also be rejected since it resolves to the denied model
         self.assertEqual(
             response_alias.status_code,
             404,
-            f"Alias to excluded model should return 404, got {response_alias.status_code}",
+            f"Alias to denied model should return 404, got {response_alias.status_code}",
         )
 
     def test_alias_case_sensitivity_in_requests(self):

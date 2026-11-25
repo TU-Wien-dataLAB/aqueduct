@@ -3,7 +3,7 @@ from django.contrib.auth.models import Group
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import models
 
-from management.models.mixins import LimitMixin, MCPServerExclusionMixin, ModelExclusionMixin
+from management.models.mixins import LimitMixin
 from management.models.org import Org
 from management.models.team import Team
 
@@ -14,7 +14,7 @@ class UserGroup(models.TextChoices):
     USER = "user", "User"
 
 
-class UserProfile(LimitMixin, ModelExclusionMixin, MCPServerExclusionMixin, models.Model):
+class UserProfile(LimitMixin, models.Model):
     """
     Holds additional information related to the built-in Django User model.
     Each Django User should have one corresponding UserProfile.

@@ -1,0 +1,49 @@
+{% extends "admin/base_site.html" %}
+{% load admin_urls %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a>
+  &rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+  &rsaquo; <a href="{% url opts|admin_urlname:'changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+  &rsaquo; <a href="{% url opts|admin_urlname:'change' original.pk %}">{{ original }}</a>
+  &rsaquo; Access
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="content-main">
+  <p>
+    {% if original.service_account %}
+      Service-account token: the first matching rule wins in the order token &rarr; team &rarr; org &rarr; *.
+    {% else %}
+      Personal token: the first matching rule wins in the order token &rarr; user &rarr; org &rarr; *.
+    {% endif %}
+    Unapproved resources and resources missing from the connection files are blocked regardless of rules.
+  </p>
+  {% for title, decisions in sections %}
+  <div class="module">
+    <h2>{{ title }}</h2>
+    {% if decisions %}
+    <table style="width: 100%;">
+      <thead>
+        <tr><th>Name</th><th>ID</th><th>Access</th><th>Why</th></tr>
+      </thead>
+      <tbody>
+        {% for decision in decisions %}
+        <tr>
+          <td>{{ decision.resource.name }}</td>
+          <td><code>{{ decision.resource.config_id }}</code></td>
+          <td>{% if decision.allowed %}<strong>Allowed</strong>{% else %}<strong>Blocked</strong>{% endif %}</td>
+          <td>{{ decision.explanation }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p>None configured.</p>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

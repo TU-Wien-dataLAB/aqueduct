@@ -10,6 +10,7 @@ from mcp.types import jsonrpc_message_adapter
 from gateway.decorators.types import AsyncView, ViewResult
 from gateway.decorators.utils import in_wildcard
 from gateway.response_error import error_response
+from management.resource_access import mcp_server_for
 
 if TYPE_CHECKING:
     from management.models import Token
@@ -18,6 +19,11 @@ log = logging.getLogger("aqueduct")
 
 
 def check_mcp_server_availability(view_func: AsyncView) -> AsyncView:
+    """Resolve the named MCP server for the token, passing it as ``mcp_server_config``.
+
+    Servers that are not configured, not available or not allowed are not found.
+    """
+
     @wraps(view_func)
     async def wrapper(request: ASGIRequest, *args: Any, **kwargs: Any) -> ViewResult:
         token: Token | None = kwargs.get("token")
@@ -30,9 +36,15 @@ def check_mcp_server_availability(view_func: AsyncView) -> AsyncView:
         server_name: str | None = kwargs.get("name")
         if not server_name:
             return await view_func(request, *args, **kwargs)
-        if await sync_to_async(token.mcp_server_excluded)(server_name):
+        try:
+            server = await sync_to_async(mcp_server_for)(token, server_name)
+        except RuntimeError as e:
+            log.exception("Unable to load MCP config: %s", e)
+            return error_response(f"MCP server config unavailable: {e!s}", status=503)
+        if server is None:
             log.error("MCP server not found - %s", server_name)
             return error_response("MCP server not found!", status=404)
+        kwargs["mcp_server_config"] = server
         return await view_func(request, *args, **kwargs)
 
     return wrapper

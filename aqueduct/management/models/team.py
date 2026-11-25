@@ -1,10 +1,10 @@
 from django.db import models
 
-from management.models.mixins import LimitMixin, MCPServerExclusionMixin, ModelExclusionMixin
+from management.models.mixins import LimitMixin
 from management.models.org import Org
 
 
-class Team(LimitMixin, ModelExclusionMixin, MCPServerExclusionMixin, models.Model):
+class Team(LimitMixin, models.Model):
     """Represents a Team within an Organization."""
 
     name = models.CharField(verbose_name="Team name", max_length=255)

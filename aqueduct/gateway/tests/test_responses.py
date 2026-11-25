@@ -7,12 +7,13 @@ from django.core.cache import caches
 from django.test import override_settings
 from django.urls import reverse
 
+from gateway.config import get_mcp_config
 from gateway.decorators import check_tool_availability
 from gateway.decorators.response_cache import register_response_in_cache
 from gateway.response_type import RawJsonResponse
 from gateway.tests.utils import _build_chat_headers, _read_streaming_response_lines
 from gateway.tests.utils.base import GatewayIntegrationTestCase
-from management.models import Org, Request, Token
+from management.models import AccessEffect, AccessRule, Org, Request, Resource, ResourceKind, Token
 from mock_api.mock_configs import MockStreamingConfig, default_post_stream_configs
 
 User = get_user_model()
@@ -399,9 +400,11 @@ class ResponsesIntegrationTest(GatewayIntegrationTestCase):
         return (self.mock_server.get_last_request("responses") or {}).get("input")
 
     def test_extra_body_cannot_override_the_checked_model(self):
-        org = Org.objects.get(name="E060")
-        org.add_excluded_model("dall-e-2")
-        org.save()
+        AccessRule.objects.create(
+            resource=Resource.objects.get(kind=ResourceKind.MODEL, name="dall-e-2"),
+            effect=AccessEffect.DENY,
+            org=Org.objects.get(name="E060"),
+        )
 
         response = self._create(
             {"model": self.model, "input": "Hi", "extra_body": {"model": "dall-e-2", "top_k": 5}}
@@ -443,11 +446,115 @@ class ResponsesIntegrationTest(GatewayIntegrationTestCase):
         self.assertEqual(upstream_body["previous_response_id"], "resp_mine")
 
 
+MCP_UPSTREAM_URL = "http://mcp-upstream.internal/mcp"
+
+
+@override_settings(RESPONSES_API_ALLOW_EXTERNAL_MCP_SERVERS=False)
+class ResponsesMCPToolAccessTest(GatewayIntegrationTestCase):
+    """MCP tools resolve to the configured server by URL, never by their label."""
+
+    gateway_url = "http://testserver/mcp-servers/test-server/mcp"
+
+    def setUp(self):
+        super().setUp()
+        self.resource = Resource.objects.get(kind=ResourceKind.MCP_SERVER, name="test-server")
+        self.enterContext(
+            patch(
+                "gateway.config.get_mcp_config",
+                return_value={"test-server": {"id": "test-server", "url": MCP_UPSTREAM_URL}},
+            )
+        )
+
+    def create(self, **tool):
+        payload = {"model": self.model, "input": "Hi", "tools": [{"type": "mcp", **tool}]}
+        return self.client.post(
+            reverse("gateway:v1_responses"),
+            data=json.dumps(payload),
+            headers=self.headers,
+            content_type="application/json",
+        )
+
+    def upstream_tool_url(self):
+        return self.mock_server.get_last_request("responses")["tools"][0]["server_url"]
+
+    def deny_org(self):
+        AccessRule.objects.create(
+            resource=self.resource, effect=AccessEffect.DENY, org=Org.objects.get(name="E060")
+        )
+
+    def test_gateway_url_is_rewritten_to_the_upstream_whatever_the_label(self):
+        response = self.create(server_label="websearch", server_url=self.gateway_url)
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.upstream_tool_url(), MCP_UPSTREAM_URL)
+
+    def test_denied_server_is_not_found_whatever_the_label(self):
+        self.deny_org()
+
+        response = self.create(server_label="websearch", server_url=self.gateway_url)
+
+        self.assertEqual(response.status_code, 404, response.content)
+        self.assertIn("MCP server not found", response.json()["error"]["message"])
+
+    def test_unapproved_server_is_not_found(self):
+        self.resource.approved = False
+        self.resource.save()
+
+        response = self.create(server_label="test-server", server_url=self.gateway_url)
+
+        self.assertEqual(response.status_code, 404, response.content)
+
+    @override_settings(RESPONSES_API_ALLOW_EXTERNAL_MCP_SERVERS=True)
+    def test_upstream_url_of_a_denied_server_is_not_treated_as_external(self):
+        self.deny_org()
+
+        response = self.create(server_label="anything", server_url=MCP_UPSTREAM_URL)
+
+        self.assertEqual(response.status_code, 404, response.content)
+
+    @override_settings(RESPONSES_API_ALLOW_EXTERNAL_MCP_SERVERS=True)
+    def test_variants_of_a_denied_servers_urls_are_not_treated_as_external(self):
+        self.deny_org()
+
+        for url in (
+            f"{MCP_UPSTREAM_URL}/",
+            MCP_UPSTREAM_URL.replace("mcp-upstream.internal", "MCP-Upstream.Internal"),
+            f"{self.gateway_url}/",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.create(server_label="x", server_url=url).status_code, 404)
+
+    def test_upstream_url_of_an_allowed_server_is_still_external(self):
+        response = self.create(server_label="test-server", server_url=MCP_UPSTREAM_URL)
+
+        self.assertEqual(response.status_code, 404, response.content)
+
+    @override_settings(
+        RESPONSES_API_ALLOW_EXTERNAL_MCP_SERVERS=True, MCP_CONFIG_FILE_PATH="/nonexistent/mcp.json"
+    )
+    def test_missing_mcp_config_file_means_only_external_servers(self):
+        self.enterContext(patch("gateway.config.get_mcp_config", wraps=get_mcp_config))
+        get_mcp_config.cache_clear()
+        self.addCleanup(get_mcp_config.cache_clear)
+
+        response = self.create(server_label="elsewhere", server_url="https://mcp.example/mcp")
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.upstream_tool_url(), "https://mcp.example/mcp")
+
+    def test_unconfigured_servers_are_not_found_without_external_servers(self):
+        for tool in (
+            {"server_label": "test-server"},
+            {"server_label": "elsewhere", "server_url": "https://mcp.example/mcp"},
+        ):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.create(**tool).status_code, 404)
+
+
 class CheckToolAvailabilityTest(GatewayIntegrationTestCase):
     """Tests for the check_tool_availability decorator."""
 
-    @patch("gateway.decorators.responses.get_mcp_config")
-    async def test_check_tool_availability_success(self, mock_get_mcp_config):
+    async def test_check_tool_availability_success(self):
         """
         Test check_tool_availability decorator with valid tools.
         Should successfully call the decorated function.
@@ -474,45 +581,6 @@ class CheckToolAvailabilityTest(GatewayIntegrationTestCase):
         result = await decorated_func(request, response_id, **kwargs)
 
         # Verify the view function was called
-        mock_view_func.assert_called_once_with(request, response_id, **kwargs)
-        self.assertEqual(result.status_code, 200)
-
-    @patch("gateway.decorators.responses.get_mcp_config")
-    async def test_check_tool_availability_mcp_server_success(self, mock_get_mcp_config):
-        """
-        Test check_tool_availability decorator with valid MCP server.
-        Should successfully call the decorated function with server_url added.
-        """
-        mock_view_func = AsyncMock()
-        mock_view_func.return_value = RawJsonResponse({"result": "success"})
-
-        # Mock MCP config
-        mock_get_mcp_config.return_value = {"test_mcp_server": {"url": "http://mcp-server:8080"}}
-
-        request = AsyncMock()
-        # Mock build_absolute_uri as a regular (non-async) method
-        request.build_absolute_uri = MagicMock(side_effect=lambda path: f"http://testserver{path}")
-        response_id = "test_response_id"
-
-        token = MagicMock()
-        token.service_account = None
-        token.user = MagicMock()
-        tool = {
-            "type": "mcp",
-            "server_label": "test_mcp_server",
-            "server_url": "http://testserver/mcp-servers/test_mcp_server/mcp",
-        }
-        pydantic_model = {"tools": [tool]}
-
-        kwargs = {"token": token, "pydantic_model": pydantic_model}
-
-        # Mock the mcp_server_excluded method to return False
-        with patch.object(token, "mcp_server_excluded", return_value=False):
-            decorated_func = check_tool_availability(mock_view_func)
-            result = await decorated_func(request, response_id, **kwargs)
-
-        # Verify server_url was updated to the MCP server URL
-        self.assertEqual(tool["server_url"], "http://mcp-server:8080")
         mock_view_func.assert_called_once_with(request, response_id, **kwargs)
         self.assertEqual(result.status_code, 200)
 
@@ -561,131 +629,6 @@ class CheckToolAvailabilityTest(GatewayIntegrationTestCase):
         self.assertIsInstance(result, RawJsonResponse)
         self.assertEqual(result.status_code, 400)
         self.assertEqual(result.data["error"]["message"], "Invalid request")
-
-    @patch("gateway.decorators.responses.get_mcp_config")
-    async def test_check_tool_availability_mcp_server_excluded(self, mock_get_mcp_config):
-        """
-        Test check_tool_availability decorator with excluded MCP server.
-        Should return 404 error.
-        """
-        mock_view_func = AsyncMock()
-
-        request = AsyncMock()
-        response_id = "test_response_id"
-
-        token = MagicMock()
-        token.service_account = None
-        token.user = MagicMock()
-        tool = {"type": "mcp", "server_label": "excluded_server"}
-        pydantic_model = {"tools": [tool]}
-
-        kwargs = {"token": token, "pydantic_model": pydantic_model}
-
-        # Mock the mcp_server_excluded method to return True
-        with patch.object(token, "mcp_server_excluded", return_value=True):
-            decorated_func = check_tool_availability(mock_view_func)
-            result = await decorated_func(request, response_id, **kwargs)
-
-        # Should return 404 error without calling the view function
-        mock_view_func.assert_not_called()
-        self.assertIsInstance(result, RawJsonResponse)
-        self.assertEqual(result.status_code, 404)
-        self.assertIn("MCP server not found", result.data["error"]["message"])
-
-    @patch("gateway.decorators.responses.get_mcp_config")
-    async def test_check_tool_availability_mcp_server_not_found(self, mock_get_mcp_config):
-        """
-        Test check_tool_availability decorator with MCP server not in config.
-        Should return 404 error.
-        """
-        mock_view_func = AsyncMock()
-        mock_get_mcp_config.return_value = {}  # Empty config
-
-        request = AsyncMock()
-        response_id = "test_response_id"
-
-        token = MagicMock()
-        token.service_account = None
-        token.user = MagicMock()
-        tool = {"type": "mcp", "server_label": "nonexistent_server"}
-        pydantic_model = {"tools": [tool]}
-
-        kwargs = {"token": token, "pydantic_model": pydantic_model}
-
-        # Mock the mcp_server_excluded method to return False
-        with patch.object(token, "mcp_server_excluded", return_value=False):
-            decorated_func = check_tool_availability(mock_view_func)
-            result = await decorated_func(request, response_id, **kwargs)
-
-        # Should return 404 error without calling the view function
-        mock_view_func.assert_not_called()
-        self.assertIsInstance(result, RawJsonResponse)
-        self.assertEqual(result.status_code, 404)
-        self.assertIn("MCP server not found", result.data["error"]["message"])
-
-    @patch("gateway.decorators.responses.get_mcp_config")
-    async def test_check_tool_availability_mcp_server_url_match(self, mock_get_mcp_config):
-        """
-        Test check_tool_availability decorator with server_label different from config key.
-        Should successfully match by URL and rewrite to internal URL.
-        """
-        mock_view_func = AsyncMock()
-        mock_view_func.return_value = RawJsonResponse({"result": "success"})
-
-        mock_get_mcp_config.return_value = {
-            "brave": {"url": "http://mcp-server:8080"},
-            "other_server": {"url": "http://other:9000"},
-        }
-
-        request = AsyncMock()
-        request.build_absolute_uri = MagicMock(side_effect=lambda path: f"http://testserver{path}")
-        response_id = "test_response_id"
-
-        token = MagicMock()
-        token.service_account = None
-        token.user = MagicMock()
-        tool = {
-            "type": "mcp",
-            "server_label": "websearch",
-            "server_url": "http://testserver/mcp-servers/brave/mcp",
-        }
-        pydantic_model = {"tools": [tool]}
-
-        kwargs = {"token": token, "pydantic_model": pydantic_model}
-
-        with patch.object(token, "mcp_server_excluded", return_value=False):
-            decorated_func = check_tool_availability(mock_view_func)
-            result = await decorated_func(request, response_id, **kwargs)
-
-        self.assertEqual(tool["server_url"], "http://mcp-server:8080")
-        mock_view_func.assert_called_once_with(request, response_id, **kwargs)
-        self.assertEqual(result.status_code, 200)
-
-    @patch("gateway.decorators.responses.get_mcp_config")
-    async def test_check_tool_availability_excluded_server_url_with_other_label(
-        self, mock_get_mcp_config
-    ):
-        """An excluded MCP server stays excluded when the tool names it only by URL."""
-        mock_view_func = AsyncMock()
-        mock_get_mcp_config.return_value = {"internal": {"url": "http://mcp-internal:8080"}}
-
-        request = AsyncMock()
-        request.build_absolute_uri = MagicMock(side_effect=lambda path: f"http://testserver{path}")
-
-        token = MagicMock()
-        token.mcp_server_excluded = MagicMock(side_effect=lambda name: name == "internal")
-        tool = {
-            "type": "mcp",
-            "server_label": "anything",
-            "server_url": "http://testserver/mcp-servers/internal/mcp",
-        }
-        kwargs = {"token": token, "pydantic_model": {"tools": [tool]}}
-
-        result = await check_tool_availability(mock_view_func)(request, "resp_id", **kwargs)
-
-        mock_view_func.assert_not_called()
-        self.assertEqual(result.status_code, 404)
-        self.assertEqual(tool["server_url"], "http://testserver/mcp-servers/internal/mcp")
 
     @override_settings(RESPONSES_API_ALLOWED_NATIVE_TOOLS=["allowed_tool"])
     async def test_check_tool_availability_invalid_tool_type(self):

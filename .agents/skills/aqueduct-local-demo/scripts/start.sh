@@ -66,6 +66,10 @@ docker run -d --rm --name "$DEX_CONTAINER" \
 echo "Preparing the local database..."
 cd "$DJANGO_ROOT"
 uv run --frozen python manage.py migrate --noinput --verbosity 0
+if [[ -n "${LITELLM_ROUTER_CONFIG_FILE_PATH:-}" ]]; then
+  # New models and MCP servers stay hidden until approved in the Django admin.
+  uv run --frozen python manage.py sync_resources
+fi
 
 uv run --frozen python - <<'PY'
 import django

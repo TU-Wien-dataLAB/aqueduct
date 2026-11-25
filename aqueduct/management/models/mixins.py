@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models import BooleanField, JSONField
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -227,66 +226,3 @@ class LimitMixin(models.Model):
             )
         if errors:
             raise ValidationError(errors)
-
-
-class ModelExclusionMixin(models.Model):
-    """
-    An abstract base model providing a model exclusion list.
-    Add Model names to the list to indicate which models should be excluded for the specific object.
-    """
-
-    excluded_models = JSONField(default=list, help_text="Models to exclude from the config.")
-
-    merge_exclusion_lists = BooleanField(
-        default=True,
-        null=False,
-        help_text="When enabled, this object's exclusion list will be combined with the exclusion "
-        "list from its parent in the hierarchy (such as combining a User's and an Org's lists). "
-        "Disable to use only this object's exclusions.",
-    )
-
-    class Meta:
-        abstract = True  # Important: Makes this a mixin, no DB table created
-
-    def add_excluded_model(self, model_name: str) -> None:
-        if model_name not in self.excluded_models:
-            self.excluded_models.append(model_name)
-            self.save(update_fields=["excluded_models"])
-
-    def remove_excluded_model(self, model_name: str) -> None:
-        if model_name in self.excluded_models:
-            self.excluded_models.remove(model_name)
-            self.save(update_fields=["excluded_models"])
-
-
-class MCPServerExclusionMixin(models.Model):
-    """
-    An abstract base model providing an MCP server exclusion list.
-    Add MCP server names to the list to indicate which servers should be excluded.
-    """
-
-    excluded_mcp_servers = JSONField(
-        default=list, help_text="MCP servers to exclude from the config."
-    )
-
-    merge_mcp_server_exclusion_lists = BooleanField(
-        default=True,
-        null=False,
-        help_text="When enabled, this object's MCP server exclusion list will be combined "
-        "with the exclusion list from its parent in the hierarchy "
-        "(such as combining a User's and an Org's lists). "
-        "Disable to use only this object's exclusions.",
-    )
-
-    class Meta:
-        abstract = True  # Important: Makes this a mixin, no DB table created
-
-    def add_excluded_mcp_server(self, server_name: str) -> None:
-        if server_name not in self.excluded_mcp_servers:
-            self.excluded_mcp_servers.append(server_name)
-            self.save(update_fields=["excluded_mcp_servers"])
-
-    def remove_excluded_mcp_server(self, server_name: str) -> None:
-        if server_name in self.excluded_mcp_servers:
-            self.excluded_mcp_servers.remove(server_name)
-            self.save(update_fields=["excluded_mcp_servers"])

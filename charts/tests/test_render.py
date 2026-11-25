@@ -1,5 +1,6 @@
 """Chart contract checks: uv run python -m unittest discover -s charts/tests."""
 
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -60,8 +61,9 @@ class WebScalingTests(unittest.TestCase):
                     self.assertEqual(init["name"], "migrate")
                     self.assertEqual(init["image"], pod["containers"][0]["image"])
                     self.assertEqual(init["command"], ["python", "/etc/aqueduct/migrate.py"])
+                    # The resource sync after migrations reads both connection files.
                     self.assertEqual({m["name"] for m in init["volumeMounts"]},
-                                     {"settings-py", "router-config", "migration-init"})
+                                     {"settings-py", "router-config", "mcp-config", "migration-init"})
                     self.assertEqual(init["env"], pod["containers"][0]["env"])
                     self.assertNotIn("sqlite-data", {v["name"] for v in pod["volumes"]})
 
@@ -188,6 +190,19 @@ class WebScalingTests(unittest.TestCase):
             container = resources[kind, name]["spec"]["template"]["spec"]["containers"][0]
             self.assertIn(limits, container["env"])
             self.assertNotIn("LITELLM_REDIS_URL", {item["name"] for item in container["env"]})
+
+
+
+class ConnectionFileTests(unittest.TestCase):
+    def test_mcp_config_defaults_to_no_servers_so_the_resource_sync_succeeds(self):
+        config = render()["ConfigMap", "test-mcp-config"]["data"]["mcp.json"]
+        self.assertEqual(json.loads(config), {"mcpServers": {}})
+
+    def test_mcp_config_is_rendered_from_values(self):
+        servers = {"mcpServers": {"search": {"id": "search", "type": "streamable-http",
+                                             "url": "http://search/mcp"}}}
+        config = render({"mcpConfig": servers})["ConfigMap", "test-mcp-config"]["data"]["mcp.json"]
+        self.assertEqual(json.loads(config), servers)
 
 
 if __name__ == "__main__":

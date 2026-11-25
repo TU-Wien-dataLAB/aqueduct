@@ -42,6 +42,33 @@ running migrations does not update existing keys. Increasing or disabling the li
 does not restore previously shortened expirations; already-expired keys are never
 reactivated by reconciliation.
 
+## Resource sync
+
+Models and MCP servers are defined in the connection files: the router config
+(`LITELLM_ROUTER_CONFIG_FILE_PATH`) and the MCP config (`MCP_CONFIG_FILE_PATH`).
+Each needs a unique, stable ID, `model_info.id` for a model and `id` for an MCP
+server, and each model is configured once. The ID links the resource to its
+approval and access rules in the database, so keep it when renaming the resource.
+
+`python manage.py sync_resources` links the files to those records. Run it after
+migrations and before serving traffic, and again after changing a connection
+file, since the application reads the files only at startup. The Helm chart's
+migration init containers and the Docker Compose `migrate` service run it for
+you. The sync:
+
+- creates a record for each new resource, **unapproved**: approve it in the
+  [Admin Panel](user-guide/admin.md#model-and-mcp-server-access) before anyone can
+  use it;
+- updates the name of a resource whose ID is unchanged, keeping its approval and
+  rules;
+- marks resources that are no longer configured as missing. They are unavailable
+  but keep their approval and rules, which apply again if the ID returns.
+
+The sync fails, and blocks startup, if a connection file cannot be read or a
+model or MCP server lacks a unique ID. A missing MCP config file means no MCP
+servers are configured, in the sync and at runtime; the sync logs a warning and
+continues.
+
 ## Database
 
 The chart ships one PostgreSQL backend, the **CloudNativePG cluster**
@@ -159,8 +186,8 @@ remove a newer reservation.
 
 ### Migration init containers
 
-Every web, worker and Beat pod validates the router configuration and runs Django migrations
-before starting. Pods explicitly use the namespace's `default` ServiceAccount so upgrades clear
+Every web, worker and Beat pod validates the router configuration, runs Django migrations
+and then the [resource sync](#resource-sync) before starting. Pods explicitly use the namespace's `default` ServiceAccount so upgrades clear
 both the old `serviceAccountName` and Kubernetes' deprecated `serviceAccount` alias; they no longer
 need migration-specific Kubernetes API permissions. Verify both live fields before removing the
 old gate ServiceAccount. PostgreSQL migrations use a session advisory lock shared by all Aqueduct pods
@@ -192,6 +219,25 @@ images, or schedule maintenance and stop traffic, producers, workers and Beat fo
 uncertain changes. A lock serializes migrations, not application access. See the
 [rollout guide](horizontal-scaling-rollout.md) for the transition from Job-based releases, cleanup,
 and rollback precautions.
+
+### Model and MCP server access records
+
+> **Old model and MCP server restrictions are removed, and every resource
+> requires admin approval after upgrading.** The per-org, per-team and per-user
+> exclusion lists, their merge switches and the
+> `AQUEDUCT_DEFAULT_MODEL_EXCLUSION_LIST` / `AQUEDUCT_DEFAULT_MCP_SERVER_EXCLUSION_LIST`
+> settings are deleted without migration. After the upgrade no model or MCP
+> server is usable until an admin approves it.
+
+1. Before upgrading, note the existing exclusions you want to keep.
+2. Give every model in the router config an explicit, unique `model_info.id` and
+   every MCP server an `id` (see [Resource sync](#resource-sync)). Merge models
+   that share a `model_name` into one entry. Otherwise the sync fails and pods
+   do not start.
+3. Upgrade. The [resource sync](#resource-sync) imports every model and MCP
+   server as unapproved.
+4. In the Admin Panel, approve the resources and recreate the restrictions as
+   [allow and deny rules](user-guide/admin.md#allow-and-deny-rules).
 
 ### Before upgrading from the Bitnami-backed chart
 

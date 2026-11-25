@@ -21,6 +21,7 @@ from gateway.decorators.types import AsyncView, ViewResult
 from gateway.model_rate_limiting import check_model_limit
 from gateway.rate_limiting import check_and_reserve
 from gateway.response_error import error_response
+from management.resource_access import model_blocked
 
 if TYPE_CHECKING:
     from management.models import Token
@@ -325,8 +326,8 @@ def check_model_rate_limits(view_func: AsyncView) -> AsyncView:
                 )
             rpm = get_model_rpm(model) if model is not None else None
             if model is not None and rpm is not None:
-                # Excluded tokens must not consume capacity shared by all users.
-                if await sync_to_async(token.model_excluded)(model):
+                # Blocked tokens must not consume capacity shared by all users.
+                if await sync_to_async(model_blocked)(token, model):
                     return error_response("Model not found!", status=404)
                 allowed, retry_after = await sync_to_async(check_model_limit)(model, rpm)
                 if not allowed:

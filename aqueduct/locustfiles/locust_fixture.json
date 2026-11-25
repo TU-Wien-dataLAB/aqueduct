@@ -120,5 +120,65 @@
       "created_at": "2025-04-17T09:52:32.153Z",
       "expires_at": null
     }
+  },
+  {
+    "model": "management.resource",
+    "pk": 1,
+    "fields": {
+      "kind": "model",
+      "config_id": "gpt-4.1-nano",
+      "name": "gpt-4.1-nano",
+      "approved": true,
+      "in_config": true,
+      "default_effect": "allow"
+    }
+  },
+  {
+    "model": "management.resource",
+    "pk": 2,
+    "fields": {
+      "kind": "model",
+      "config_id": "text-embedding-ada-002",
+      "name": "text-embedding-ada-002",
+      "approved": true,
+      "in_config": true,
+      "default_effect": "allow"
+    }
+  },
+  {
+    "model": "management.resource",
+    "pk": 3,
+    "fields": {
+      "kind": "model",
+      "config_id": "gpt-4o-mini-tts",
+      "name": "gpt-4o-mini-tts",
+      "approved": true,
+      "in_config": true,
+      "default_effect": "allow"
+    }
+  },
+  {
+    "model": "management.resource",
+    "pk": 4,
+    "fields": {
+      "kind": "model",
+      "config_id": "whisper-1",
+      "name": "whisper-1",
+      "approved": true,
+      "in_config": true,
+      "default_effect": "allow"
+    }
+  },
+  {
+    "model": "management.resource",
+    "pk": 5,
+    "fields": {
+      "kind": "model",
+      "config_id": "dall-e-2",
+      "name": "dall-e-2",
+      "approved": true,
+      "in_config": true,
+      "default_effect": "allow"
+    }
   }
 ]

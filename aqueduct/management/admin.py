@@ -19,14 +19,19 @@ from django.urls import path, reverse
 from django.urls.resolvers import URLPattern
 from django.utils.html import format_html
 
-from gateway.config import get_files_api_client, get_router_config
+from gateway.config import get_files_api_client
 from gateway.rate_limiting import get_per_token_usage
 from management.models import (
+    AccessRule,
     Batch,
     FileObject,
     LimitSet,
+    MCPServerResource,
+    ModelResource,
     Org,
     Request,
+    Resource,
+    ResourceKind,
     ServiceAccount,
     Snippet,
     SnippetType,
@@ -38,6 +43,8 @@ from management.models import (
     VectorStoreFile,
     VectorStoreFileBatch,
 )
+from management.models.resource import SUBJECT_FIELDS, SUBJECT_LABEL_RELATIONS
+from management.resource_access import resource_access
 from management.snippets import ConfigSnippet, compile_snippet, get_config_snippet
 
 log = logging.getLogger("aqueduct")
@@ -63,74 +70,8 @@ def format_unix_timestamp(timestamp: int | None) -> str:
         return str(timestamp)
 
 
-def get_model_choices() -> list[str]:
-    config = get_router_config()
-    return [m["model_name"] for m in config.get("model_list", [])]
-
-
-def get_mcp_server_choices() -> list[str]:
-    from gateway.config import get_mcp_config
-
-    try:
-        config = get_mcp_config()
-        return list(config.keys())
-    except RuntimeError:
-        return []
-
-
-class ExcludedModelsAdminForm(forms.ModelForm):
+class UserProfileAdminForm(forms.ModelForm):
     class Meta:
-        model = None  # To be specified by subclass
-        fields: ClassVar[list[str]] = []
-
-    excluded_models = forms.MultipleChoiceField(
-        choices=[],
-        required=False,
-        widget=forms.CheckboxSelectMultiple(),
-        label="Excluded Models",
-        help_text="Choose models to be excluded.",
-    )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # Dynamically provide choices using get_model_choices
-        from .admin import get_model_choices
-
-        self.fields["excluded_models"].choices = [(m, m) for m in get_model_choices()]
-        if self.instance and getattr(self.instance, "excluded_models", None):
-            self.initial["excluded_models"] = self.instance.excluded_models
-
-    def clean_excluded_models(self) -> list[str]:
-        # Store as list/JSON, not string
-        return self.cleaned_data["excluded_models"]
-
-
-class ExcludedMCPServersAdminForm(forms.ModelForm):
-    class Meta:
-        model = None  # To be specified by subclass
-        fields: ClassVar[list[str]] = []
-
-    excluded_mcp_servers = forms.MultipleChoiceField(
-        choices=[],
-        required=False,
-        widget=forms.CheckboxSelectMultiple(),
-        label="Excluded MCP Servers",
-        help_text="Choose MCP servers to be excluded.",
-    )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["excluded_mcp_servers"].choices = [(s, s) for s in get_mcp_server_choices()]
-        if self.instance and getattr(self.instance, "excluded_mcp_servers", None):
-            self.initial["excluded_mcp_servers"] = self.instance.excluded_mcp_servers
-
-    def clean_excluded_mcp_servers(self) -> list[str]:
-        # Store as list/JSON, not string
-        return self.cleaned_data["excluded_mcp_servers"]
-
-
-class UserProfileAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
-    class Meta(ExcludedModelsAdminForm.Meta):
         model = UserProfile
         fields: ClassVar[list[str]] = [
             "user",
@@ -142,10 +83,6 @@ class UserProfileAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm)
             "hourly_limit_multiplier",
             "daily_limit_multiplier",
             "concurrent_requests_limit",
-            "excluded_models",
-            "merge_exclusion_lists",
-            "excluded_mcp_servers",
-            "merge_mcp_server_exclusion_lists",
         ]
 
 
@@ -406,8 +343,8 @@ class TeamMembershipInline(admin.TabularInline):
     readonly_fields = ("date_added",)  # Make date_joined read-only as it's auto-set
 
 
-class TeamAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
-    class Meta(ExcludedModelsAdminForm.Meta):
+class TeamAdminForm(forms.ModelForm):
+    class Meta:
         model = Team
         fields: ClassVar[list[str]] = [
             "name",
@@ -419,10 +356,6 @@ class TeamAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
             "hourly_limit_multiplier",
             "daily_limit_multiplier",
             "concurrent_requests_limit",
-            "excluded_models",
-            "merge_exclusion_lists",
-            "excluded_mcp_servers",
-            "merge_mcp_server_exclusion_lists",
         ]
 
     def __init__(self, *args, **kwargs):
@@ -460,17 +393,6 @@ class TeamAdmin(admin.ModelAdmin):
                     "hourly_limit_multiplier",
                     "daily_limit_multiplier",
                     "concurrent_requests_limit",
-                )
-            },
-        ),
-        (
-            "Exclusions",
-            {
-                "fields": (
-                    "excluded_models",
-                    "merge_exclusion_lists",
-                    "excluded_mcp_servers",
-                    "merge_mcp_server_exclusion_lists",
                 )
             },
         ),
@@ -530,17 +452,6 @@ class TeamAdmin(admin.ModelAdmin):
                     },
                 ),
                 (
-                    "Exclusions",
-                    {
-                        "fields": (
-                            "excluded_models",
-                            "merge_exclusion_lists",
-                            "excluded_mcp_servers",
-                            "merge_mcp_server_exclusion_lists",
-                        )
-                    },
-                ),
-                (
                     "OAuth Management",
                     {
                         "fields": ("oauth_group_name", "managed_by_oauth_display"),
@@ -556,8 +467,8 @@ class TeamAdmin(admin.ModelAdmin):
         return super().get_inline_instances(request, obj)
 
 
-class OrgAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
-    class Meta(ExcludedModelsAdminForm.Meta):
+class OrgAdminForm(forms.ModelForm):
+    class Meta:
         model = Org
         fields: ClassVar[list[str]] = [
             "name",
@@ -567,10 +478,6 @@ class OrgAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
             "hourly_limit_multiplier",
             "daily_limit_multiplier",
             "concurrent_requests_limit",
-            "excluded_models",
-            "merge_exclusion_lists",
-            "excluded_mcp_servers",
-            "merge_mcp_server_exclusion_lists",
         ]
 
     def __init__(self, *args, **kwargs):
@@ -585,6 +492,7 @@ class OrgAdmin(admin.ModelAdmin):
         "input_tokens_per_minute",
         "output_tokens_per_minute",
     )
+    search_fields = ("name",)
     form = OrgAdminForm
 
 
@@ -655,7 +563,9 @@ class TokenAdmin(admin.ModelAdmin):
         "service_account__team__org",
     ]
     list_filter: ClassVar[list] = ["service_account__team__name"]
+    search_fields: ClassVar[tuple] = ("name", "user__email", "service_account__name")
     form = TokenAdminForm
+    change_form_template = "admin/management/token/change_form.html"
     fieldsets: ClassVar[tuple] = (
         (None, {"fields": ("name", "user", "service_account", "expires_at")}),
         (
@@ -672,6 +582,37 @@ class TokenAdmin(admin.ModelAdmin):
             },
         ),
     )
+
+    def get_urls(self) -> list[URLPattern]:
+        custom_urls = [
+            path(
+                "<path:object_id>/access/",
+                self.admin_site.admin_view(self.access_view),
+                name=f"{self.opts.app_label}_{self.opts.model_name}_access",
+            )
+        ]
+        return custom_urls + super().get_urls()
+
+    def access_view(self, request, object_id: str) -> HttpResponse:
+        """Explain which models and MCP servers the token may use, and why."""
+        token = self.get_object(request, object_id)
+        if token is None:
+            return self._get_obj_does_not_exist_redirect(request, self.opts, object_id)
+        if not self.has_view_or_change_permission(request, token):
+            raise PermissionDenied
+        decisions = resource_access(token)
+        context = {
+            **self.admin_site.each_context(request),
+            "title": f"Model and MCP server access for {token}",
+            "opts": self.opts,
+            "original": token,
+            "sections": [
+                (kind.label + "s", [d for d in decisions if d.resource.kind == kind])
+                for kind in ResourceKind
+            ],
+        }
+        request.current_app = self.admin_site.name
+        return TemplateResponse(request, "admin/management/token/access.html", context)
 
     def changelist_view(self, request, extra_context=None) -> HttpResponse:
         # Stash the request so list_display methods can lazily build a single
@@ -746,6 +687,107 @@ class TokenAdmin(admin.ModelAdmin):
         return format_html('<a href="{}">{}</a>', link, obj.user.email)
 
     user_link.short_description = "User"
+
+
+RULE_PRECEDENCE_HELP = (
+    "Each rule allows or denies one org, team, user or token. The first matching rule "
+    "wins, falling back to the * rule: personal tokens check token → user → org → *, "
+    "service-account tokens check token → team → org → *, and the website lists use "
+    "user → org → *. Unapproved or missing resources are blocked regardless of rules."
+)
+
+
+class AccessRuleFormSet(forms.BaseInlineFormSet):
+    def clean(self) -> None:
+        super().clean()
+        subjects = set()
+        for form in self.forms:
+            if not hasattr(form, "cleaned_data") or form.cleaned_data.get("DELETE"):
+                continue
+            for field in SUBJECT_FIELDS:
+                if (subject := form.cleaned_data.get(field)) is not None:
+                    if (field, subject.pk) in subjects:
+                        raise ValidationError(
+                            "Only one rule per org, team, user or token is allowed."
+                        )
+                    subjects.add((field, subject.pk))
+
+
+class AccessRuleInline(admin.TabularInline):
+    model = AccessRule
+    formset = AccessRuleFormSet
+    extra = 1
+    fields = ("effect", "org", "team", "user", "token")
+    autocomplete_fields = ("org", "team", "user", "token")
+    verbose_name = "rule"
+    verbose_name_plural = "Rules (choose exactly one org, team, user or token per rule)"
+
+
+@admin.action(description="Approve selected resources")
+def approve(modeladmin, request, queryset: QuerySet[Resource]) -> None:
+    count = queryset.update(approved=True)
+    modeladmin.message_user(request, f"Approved {count} resource(s).", messages.SUCCESS)
+
+
+@admin.action(description="Revoke approval of selected resources")
+def revoke_approval(modeladmin, request, queryset: QuerySet[Resource]) -> None:
+    count = queryset.update(approved=False)
+    modeladmin.message_user(request, f"Revoked approval of {count} resource(s).", messages.SUCCESS)
+
+
+class ResourceAdmin(admin.ModelAdmin):
+    """Approval and access rules of resources created by the startup sync."""
+
+    list_display: ClassVar[tuple] = ("name", "config_id", "status", "rule_summary")
+    list_filter: ClassVar[tuple] = ("approved", "in_config", "default_effect")
+    search_fields: ClassVar[tuple] = ("name", "config_id")
+    actions: ClassVar[list] = [approve, revoke_approval]
+    readonly_fields: ClassVar[tuple] = ("name", "config_id", "status")
+    fieldsets: ClassVar[tuple] = (
+        (None, {"fields": ("name", "config_id", "status")}),
+        ("Access", {"fields": ("approved", "default_effect"), "description": RULE_PRECEDENCE_HELP}),
+    )
+    inlines: ClassVar[list] = [AccessRuleInline]
+    kind: ResourceKind
+
+    def get_queryset(self, request) -> QuerySet:
+        return (
+            super()
+            .get_queryset(request)
+            .filter(kind=self.kind)
+            .prefetch_related(*(f"rules__{relation}" for relation in SUBJECT_LABEL_RELATIONS))
+        )
+
+    def has_add_permission(self, request) -> bool:
+        return False
+
+    @admin.display(description="Status")
+    def status(self, obj: Resource) -> str:
+        if not obj.in_config:
+            return "Missing from connection files"
+        if not obj.approved:
+            return "Awaiting approval"
+        return "Available"
+
+    @admin.display(description="Rules")
+    def rule_summary(self, obj: Resource) -> str:
+        order = {field: index for index, field in enumerate(SUBJECT_FIELDS)}
+        rules = sorted(
+            obj.rules.all(), key=lambda r: (order.get(r.subject_field, len(order)), r.subject_label)
+        )
+        return "; ".join(
+            [f"* {obj.default_effect}", *(f"{r.effect} {r.subject_label}" for r in rules)]
+        )
+
+
+@admin.register(ModelResource)
+class ModelResourceAdmin(ResourceAdmin):
+    kind = ResourceKind.MODEL
+
+
+@admin.register(MCPServerResource)
+class MCPServerResourceAdmin(ResourceAdmin):
+    kind = ResourceKind.MCP_SERVER
 
 
 @admin.register(FileObject)

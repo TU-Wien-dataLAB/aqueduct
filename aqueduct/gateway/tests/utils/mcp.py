@@ -55,7 +55,15 @@ class MCPEverythingServer:
         self.log_file = None
         self.config_path.write_text(
             json.dumps(
-                {"mcpServers": {"test-server": {"type": "streamable-http", "url": self.url}}}
+                {
+                    "mcpServers": {
+                        "test-server": {
+                            "id": "test-server",
+                            "type": "streamable-http",
+                            "url": self.url,
+                        }
+                    }
+                }
             )
         )
 

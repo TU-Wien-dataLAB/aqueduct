@@ -27,7 +27,7 @@ MAX_ACCESS_KEY_EXPIRATION_DAYS=7 <skill-directory>/scripts/start.sh
 
 Use `WEB_PORT`, `DEX_PORT`, and `DEMO_EMAIL` to override the script's defaults. The demo password is fixed at `1234`.
 
-Feature settings are inherited. The demo owns its database, Django settings module, debug mode, OIDC endpoints and credentials, and superuser email. `SECRET_KEY` and `ALLOWED_HOSTS` accept overrides with local-demo defaults. SQLite is always used, even when the caller normally uses PostgreSQL. Caches and task queues are in-memory; background jobs are not processed and existing Redis/Celery services are untouched.
+With `LITELLM_ROUTER_CONFIG_FILE_PATH` set, the script syncs the configured models and MCP servers; approve them in the Django admin (**Models**, **MCP servers**) before they appear. Feature settings are inherited. The demo owns its database, Django settings module, debug mode, OIDC endpoints and credentials, and superuser email. `SECRET_KEY` and `ALLOWED_HOSTS` accept overrides with local-demo defaults. SQLite is always used, even when the caller normally uses PostgreSQL. Caches and task queues are in-memory; background jobs are not processed and existing Redis/Celery services are untouched.
 
 ## Hand off
 

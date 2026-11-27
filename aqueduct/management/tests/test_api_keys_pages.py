@@ -1,10 +1,12 @@
 from datetime import timedelta
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from management.models import Request, Token
-from management.tests.helpers import RoleWorld
+from management.models import Request, ServiceAccount, Token
+from management.tests.helpers import RoleWorld, make_token
 
 
 class KeyListTest(RoleWorld):
@@ -47,6 +49,30 @@ class KeyListTest(RoleWorld):
         self.assertEqual([bar["height"] for bar in pipeline_key.token.week], [0] * 7)
         today = timezone.localdate()
         self.assertContains(page, f'title="{today:%a} {today.day} {today:%b}: 2 requests"')
+
+    def test_keys_are_measured_against_their_own_limits(self):
+        self.org.requests_per_minute = 1
+        self.org.save()
+        Token.objects.filter(pk=self.member_key.pk).update(requests_per_minute=2)
+        Token.objects.filter(pk=self.pipeline_key.pk).update(requests_per_minute=3)
+        page = self.as_user(self.member).get(reverse("tokens"))
+        member_key, pipeline = page.context["tokens"][0], page.context["service_accounts"][0]
+        for row, key in ((member_key, self.member_key), (pipeline, self.pipeline_key)):
+            key.refresh_from_db()
+            self.assertEqual(row.effective_limits, key.get_limits())
+        self.assertContains(page, "of 120<")  # 2 a minute is 120 an hour
+        self.assertContains(page, "of 180<")  # 3 a minute is 180 an hour
+        self.assertNotContains(page, "of 60<")  # not the org's 1 a minute
+
+    def test_the_keys_list_does_not_query_per_key(self):
+        self.as_user(self.member).get(reverse("tokens"))  # Warm the session and caches.
+        with CaptureQueriesContext(connection) as one_key:
+            self.client.get(reverse("tokens"))
+        make_token(self.member, "member-desktop")
+        pipeline2 = ServiceAccount.objects.create(name="pipeline2", team=self.team)
+        make_token(self.team_admin, "pipeline2", service_account=pipeline2)
+        with self.assertNumQueries(len(one_key.captured_queries)):
+            self.client.get(reverse("tokens"))
 
     def test_all_keys_show_their_requests_per_day(self):
         Request.objects.create(token=self.solo_key)

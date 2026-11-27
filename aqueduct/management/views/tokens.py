@@ -76,22 +76,21 @@ class UserTokensView(BaseAqueductView, TemplateView):
         max_tokens = getattr(settings, "MAX_USER_TOKENS", 3)
         can_add_token = tokens.count() < max_tokens
 
-        # Effective limits for user-owned tokens (UserProfile + Org fallback)
-        user_limits: LimitSet = LimitSet.from_objects(profile, [profile.org])
-
-        # Attach each token's current rate-limit usage (per minute/hour/day bucket)
-        # to the token object so templates can render it. All tokens are fetched in a
+        # Attach each token's effective limits and current rate-limit usage (per
+        # minute/hour/day bucket) so templates can render them. The limits resolve as
+        # Token.get_limits() does (key, then person, then org) from the objects already
+        # loaded, which saves get_limits()'s query per key. All usage is fetched in a
         # single ``cache.get_many`` call to avoid one cache lookup per token.
         per_token_usage = get_per_token_usage([token.id for token in tokens])
         for token in tokens:
+            token.effective_limits = LimitSet.from_objects(token, [profile, profile.org])  # type: ignore[attr-defined]
             token.usage = per_token_usage[token.id]  # type: ignore[attr-defined]
 
-        # Effective limits per service account (Team + Org fallback).
-        # Computed inline from already-select_related data to avoid the
-        # per-SA DB query that sa.token.get_limit() would trigger.
+        # The same for service-account keys: key, then team, then org, from the
+        # select_related data.
         per_sa_token_usage = get_per_token_usage([sa.token.id for sa in service_accounts])
         for sa in service_accounts:
-            sa.effective_limits = LimitSet.from_objects(sa.team, [sa.team.org])  # type: ignore[attr-defined]
+            sa.effective_limits = LimitSet.from_objects(sa.token, [sa.team, sa.team.org])  # type: ignore[attr-defined]
             sa.usage = per_sa_token_usage[sa.token.id]  # type: ignore[attr-defined]
         add_week(profile, [*tokens, *(sa.token for sa in service_accounts)])
 
@@ -101,7 +100,6 @@ class UserTokensView(BaseAqueductView, TemplateView):
                 "service_accounts": service_accounts,
                 "can_add_token": can_add_token,
                 "max_tokens": max_tokens,
-                "user_limits": user_limits,
             }
         )
         if can_add_token and not tokens:

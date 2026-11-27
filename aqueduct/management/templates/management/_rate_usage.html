@@ -1,16 +1,11 @@
 {% comment %}
-Requests this hour and today against the key's limits.
-
-  - usage: gateway.rate_limiting.get_per_token_usage(...)[token_id], keyed by window
-    ("min"/"hour"/"day"), each {"req": float, "in": int, "out": int}.
-  - limits: a LimitSet; windows() yields (name, secs, rpm, itpm, otpm), finest first.
-
+Requests per hour and per day against the key's limits: the request cells of LimitSet.rows(usage), as `rows`.
 {% endcomment %}
 {% load i18n %}
 <div class="flex w-full gap-4">
-    {% translate "This hour" as hour_label %}{% translate "Today" as day_label %}
-    {% for window in limits.windows %}{% if window.0 != "min" %}
-        {% if window.0 == "hour" %}{% include "management/_meter.html" with used=usage.hour.req limit=window.2 label=hour_label %}
-        {% else %}{% include "management/_meter.html" with used=usage.day.req limit=window.2 label=day_label %}{% endif %}
-    {% endif %}{% endfor %}
+    {% translate "Per hour" as hour_label %}{% translate "Per day" as day_label %}
+    {% for row in rows %}
+        {% if row.window == "hour" %}{% include "management/_meter.html" with used=row.cells.0.used limit=row.cells.0.limit label=hour_label %}
+        {% elif row.window == "day" %}{% include "management/_meter.html" with used=row.cells.0.used limit=row.cells.0.limit label=day_label %}{% endif %}
+    {% endfor %}
 </div>

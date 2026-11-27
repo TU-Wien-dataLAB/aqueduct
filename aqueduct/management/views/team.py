@@ -9,7 +9,7 @@ from django.views import View
 from django.views.generic import CreateView, DeleteView, DetailView, UpdateView
 
 from management.forms import TeamCreateForm
-from management.models import ServiceAccount, Team, UserProfile
+from management.models import LimitSet, ServiceAccount, Team, UserProfile
 
 # Removed Http404 as it wasn't used directly
 # Import base views/mixins and models/forms
@@ -246,7 +246,8 @@ class TeamDetailView(BaseTeamView, DetailView):
         # is_team_admin checks org admin status implicitly
         context["is_team_admin"] = self.profile.is_team_admin(self.team)
 
-        context["org_object"] = self.team_org  # Pass the org object for limit display
+        context["org_object"] = self.team_org
+        context["limit_rows"] = LimitSet.from_objects(self.team, [self.team_org]).rows(own="team")
 
         context["service_accounts"] = self.team.service_accounts.select_related(
             "token__user__profile"

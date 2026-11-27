@@ -113,8 +113,20 @@ class KeyPageTest(RoleWorld):
         )
 
     def test_shows_limits_and_links_to_its_requests(self):
+        self.org.requests_per_minute = 10
+        self.org.hourly_limit_multiplier = 30
+        self.org.save()
+        Token.objects.filter(pk=self.solo_key.pk).update(input_tokens_per_minute=100)
         page = self.page(self.solo, self.solo_key)
-        self.assertContains(page, "This hour")
+        for window in ("Per minute", "Per hour", "Per day", "Concurrent"):
+            self.assertContains(
+                page, f'<th scope="row" class="whitespace-nowrap font-medium">{window}</th>'
+            )
+        self.assertContains(page, "of 300<")  # 10 requests a minute, 30 minutes' worth an hour
+        self.assertContains(page, "of 3,000<")  # the key's 100 input tokens a minute
+        self.assertContains(page, '<span class="muted block text-xs">key, organization</span>')
+        self.assertContains(page, '<span class="muted block text-xs">system default</span>')
+        self.assertNotContains(page, "At most")
         self.assertContains(page, f'href="{reverse("requests")}?key={self.solo_key.pk}"')
 
     def test_a_new_key_lands_on_its_page_and_shows_once(self):

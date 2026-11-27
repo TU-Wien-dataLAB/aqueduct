@@ -85,6 +85,7 @@ class UserTokensView(BaseAqueductView, TemplateView):
         for token in tokens:
             token.effective_limits = LimitSet.from_objects(token, [profile, profile.org])  # type: ignore[attr-defined]
             token.usage = per_token_usage[token.id]  # type: ignore[attr-defined]
+            token.limit_rows = token.effective_limits.rows(token.usage)  # type: ignore[attr-defined]
 
         # The same for service-account keys: key, then team, then org, from the
         # select_related data.
@@ -92,6 +93,7 @@ class UserTokensView(BaseAqueductView, TemplateView):
         for sa in service_accounts:
             sa.effective_limits = LimitSet.from_objects(sa.token, [sa.team, sa.team.org])  # type: ignore[attr-defined]
             sa.usage = per_sa_token_usage[sa.token.id]  # type: ignore[attr-defined]
+            sa.limit_rows = sa.effective_limits.rows(sa.usage)  # type: ignore[attr-defined]
         add_week(profile, [*tokens, *(sa.token for sa in service_accounts)])
 
         context.update(
@@ -212,16 +214,7 @@ class TokenDetailView(BaseAqueductView, DetailView):
             can_manage=self.profile.manageable_tokens().filter(pk=token.pk).exists(),
             team=token.service_account.team if token.service_account else None,
             own=token.user_id == self.request.user.id and token.service_account is None,
-            limit_rows=[
-                {
-                    "window": name,
-                    "requests": (usage[name]["req"], requests),
-                    "input_tokens": (usage[name]["in"], input_tokens),
-                    "output_tokens": (usage[name]["out"], output_tokens),
-                }
-                for name, _seconds, requests, input_tokens, output_tokens in limits.windows()
-            ],
-            concurrent_limit=limits.concurrent_requests_limit,
+            limit_rows=limits.rows(usage),
             last_used=token.requests.aggregate(last=Max("timestamp"))["last"],
             new_key=next(
                 (

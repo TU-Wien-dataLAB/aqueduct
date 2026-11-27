@@ -82,10 +82,21 @@ class TeamPageTest(RoleWorld):
 
     def test_limits_show_the_team_and_the_org_default(self):
         self.org.requests_per_minute = 1000
+        self.org.input_tokens_per_minute = 2000
         self.org.save()
+        self.team.requests_per_minute = 5
+        self.team.save()
+        rows = self.page(self.member).context["limit_rows"]
+        minute, hour, _day, concurrent = (row["cells"] for row in rows)
+        self.assertEqual((minute[0]["limit"], minute[0]["source"]), (5, []))
+        self.assertEqual((hour[0]["limit"], hour[0]["source"]), (300, []))
+        self.assertEqual(minute[1]["limit"], 2000)
+        self.assertEqual([s["kind"] for s in minute[1]["source"]], ["org"])
+        self.assertEqual([s["kind"] for s in concurrent[0]["source"]], ["default"])
         page = self.page(self.member)
-        self.assertContains(page, "Organization default")
-        self.assertContains(page, "1,000")
+        self.assertContains(page, "2,000")
+        self.assertContains(page, '<span class="muted block text-xs">organization</span>')
+        self.assertNotContains(page, "1,000")  # The team's own 5 a minute wins.
 
     def test_a_platform_admin_switched_to_another_org_opens_an_own_org_team(self):
         self.as_user(self.admin)

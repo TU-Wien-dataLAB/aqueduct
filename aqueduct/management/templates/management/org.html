@@ -57,7 +57,7 @@
             {% if is_org_admin %}<a class="link-plain text-sm" href="{% url 'org_limits' org_object.id %}" aria-label="{% translate 'Edit default limits' %}">{% translate "Edit" %}</a>{% endif %}
         </div>
         <p class="muted text-sm">{% translate "These limits apply per API key unless a team or person has their own." %}</p>
-        {% include "management/_limits_table.html" with first=org_object first_title=_("Organization") %}
+        {% include "management/_limits.html" with rows=limit_rows %}
     </div>
 </section>
 {% endblock %}

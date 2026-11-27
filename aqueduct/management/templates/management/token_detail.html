@@ -59,30 +59,8 @@
 <section class="card bg-base-200" aria-labelledby="limits-title">
     <div class="card-body table-card gap-2">
         <h2 id="limits-title" class="card-head card-title">{% translate "Limits" %}</h2>
-        <div class="aq-scroll-x">
-            <table class="table table-sm">
-                <thead>
-                    <tr>
-                        <th><span class="sr-only">{% translate "Window" %}</span></th>
-                        <th>{% translate "Requests" %}</th>
-                        <th>{% translate "Input tokens" %}</th>
-                        <th>{% translate "Output tokens" %}</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for row in limit_rows %}
-                        <tr>
-                            <th scope="row" class="whitespace-nowrap text-sm font-medium">{% if row.window == "min" %}{% translate "This minute" %}{% elif row.window == "hour" %}{% translate "This hour" %}{% else %}{% translate "Today" %}{% endif %}</th>
-                            <td class="align-top">{% include "management/_meter.html" with used=row.requests.0 limit=row.requests.1 %}</td>
-                            <td class="align-top">{% include "management/_meter.html" with used=row.input_tokens.0 limit=row.input_tokens.1 %}</td>
-                            <td class="align-top">{% include "management/_meter.html" with used=row.output_tokens.0 limit=row.output_tokens.1 %}</td>
-                        </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
+        {% include "management/_limits.html" with rows=limit_rows meters=True %}
         <p class="card-foot muted text-sm">
-            {% if concurrent_limit is not None %}{% blocktranslate count n=concurrent_limit %}At most {{ n }} request at once.{% plural %}At most {{ n }} requests at once.{% endblocktranslate %} {% endif %}
             {% translate "Over a limit the gateway answers 429 until the window resets." %}
         </p>
     </div>

@@ -37,7 +37,7 @@
                             </td>
                             <td class="muted whitespace-nowrap max-md:hidden">{% if token.last_used %}{{ token.last_used|naturaltime }}{% else %}{% translate "Never" %}{% endif %}</td>
                             <td class="max-sm:hidden">{% include "management/_spark.html" with bars=token.week %}</td>
-                            <td class="min-w-56 max-lg:hidden">{% include "management/_rate_usage.html" with usage=token.usage limits=token.effective_limits %}</td>
+                            <td class="min-w-56 max-lg:hidden">{% include "management/_rate_usage.html" with rows=token.limit_rows %}</td>
                             <td class="whitespace-nowrap max-md:hidden">{% include "management/_expires.html" with at=token.expires_at %}</td>
                             <td>
                                 <div class="relative z-10 flex justify-end gap-1">
@@ -77,7 +77,7 @@
                             </td>
                             <td class="muted whitespace-nowrap max-md:hidden">{% if sa.last_used %}{{ sa.last_used|naturaltime }}{% else %}{% translate "Never" %}{% endif %}</td>
                             <td class="max-sm:hidden">{% include "management/_spark.html" with bars=sa.token.week %}</td>
-                            <td class="min-w-56 max-lg:hidden">{% include "management/_rate_usage.html" with usage=sa.usage limits=sa.effective_limits %}</td>
+                            <td class="min-w-56 max-lg:hidden">{% include "management/_rate_usage.html" with rows=sa.limit_rows %}</td>
                             <td class="whitespace-nowrap max-md:hidden">{% include "management/_expires.html" with at=sa.token.expires_at %}</td>
                         </tr>
                     {% endfor %}

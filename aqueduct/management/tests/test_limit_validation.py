@@ -18,7 +18,7 @@ from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from management.admin import OrgAdminForm, TeamAdminForm, UserProfileAdminForm
-from management.models import LimitSet, Org, Team, UserProfile
+from management.models import LimitSet, Org, Team, Token, UserProfile
 
 User = get_user_model()
 
@@ -112,6 +112,42 @@ class LimitSetResolutionTest(SimpleTestCase):
         self.assertFalse(LimitSet().has_any_rate_limit())
         self.assertTrue(LimitSet(requests_per_minute=1).has_any_rate_limit())
         self.assertTrue(LimitSet(input_tokens_per_minute=1).has_any_rate_limit())
+
+    def test_rows_carry_derived_limits_their_sources_and_use(self):
+        org = Org(name="lab-org", requests_per_minute=10, hourly_limit_multiplier=30)
+        team = Team(name="NLP Lab", input_tokens_per_minute=100, concurrent_requests_limit=5)
+        token = Token(name="pipeline", output_tokens_per_minute=7)
+        usage = {name: {"req": 1, "in": 2, "out": 3} for name in ("min", "hour", "day")}
+        rows = LimitSet.from_objects(token, [team, org]).rows(usage)
+
+        def cells(window):
+            row = next(row for row in rows if row["window"] == window)
+            return [(c["limit"], [s["kind"] for s in c["source"]], c["used"]) for c in row["cells"]]
+
+        self.assertEqual([row["window"] for row in rows], ["min", "hour", "day", "concurrent"])
+        self.assertEqual(cells("min"), [(10, ["org"], 1), (100, ["team"], 2), (7, ["token"], 3)])
+        # The hour uses the org's multiplier 30, so it names the org as a second source.
+        self.assertEqual(
+            cells("hour"),
+            [(300, ["org"], 1), (3000, ["team", "org"], 2), (210, ["token", "org"], 3)],
+        )
+        # The day uses the system's multiplier, which adds no source.
+        self.assertEqual(
+            cells("day"), [(14400, ["org"], 1), (144000, ["team"], 2), (10080, ["token"], 3)]
+        )
+        self.assertEqual(cells("concurrent"), [(5, ["team"], None)])
+        self.assertEqual(rows[0]["cells"][1]["source"][0]["name"], "NLP Lab")
+
+    def test_rows_without_a_limit_name_no_source_and_concurrency_falls_back_to_settings(self):
+        rows = LimitSet.from_objects(Org(name="lab-org", requests_per_minute=10)).rows(own="org")
+        minute, *_, concurrent = rows
+        self.assertEqual(minute["cells"][0], {"limit": 10, "source": [], "used": None})
+        self.assertEqual(minute["cells"][1], {"limit": None, "source": [], "used": None})
+        self.assertEqual(
+            concurrent["cells"][0]["limit"],
+            settings.AQUEDUCT_DEFAULT_TOKEN_CONCURRENT_REQUESTS_LIMIT,
+        )
+        self.assertEqual(concurrent["cells"][0]["source"], [{"kind": "default", "name": ""}])
 
 
 class LimitValidationTest(TestCase):

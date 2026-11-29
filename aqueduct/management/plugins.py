@@ -11,6 +11,8 @@ from django.core.exceptions import ValidationError
 from management.models import Snippet, SnippetType
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from gateway.response_type import RawJsonResponse, RawStreamingResponse
 
 log = logging.getLogger("aqueduct")
@@ -163,15 +165,22 @@ def compile_plugin_class(code: str) -> type[PluginSnippet]:
 
 
 @lru_cache(maxsize=128)
-def _plugin_class(pk: int) -> type[PluginSnippet]:
+def _plugin_class(pk: int, updated_at: datetime) -> type[PluginSnippet]:
+    """Return the compiled class for a plugin snippet, keyed on ``(pk, updated_at)``.
+
+    ``updated_at`` is part of the cache key so that editing a snippet in the admin
+    (which bumps ``updated_at``) produces a fresh key and forces recompilation in
+    *every* worker, not just the process that handled the save. This avoids the
+    multi-process staleness that a ``pk``-only ``lru_cache`` would otherwise cause.
+    """
     snippet = Snippet.objects.get(pk=pk)
     return compile_plugin_class(snippet.code)
 
 
 def resolve_active_plugins() -> list[PluginSnippet]:
-    ids = list(
+    rows = list(
         Snippet.objects.filter(type=SnippetType.PLUGIN, active=True)
         .order_by("order", "id")
-        .values_list("pk", flat=True)
+        .values_list("pk", "updated_at")
     )
-    return [_plugin_class(pk)() for pk in ids]
+    return [_plugin_class(pk, updated_at)() for pk, updated_at in rows]

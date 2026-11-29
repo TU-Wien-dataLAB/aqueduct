@@ -129,11 +129,11 @@ class ResolvePluginsTestCase(TestCase):
         expected = list(
             Snippet.objects.filter(type=SnippetType.PLUGIN, active=True)
             .order_by("order", "id")
-            .values_list("pk", flat=True)
+            .values_list("pk", "updated_at")
         )
         instances = resolve_active_plugins()
-        for pk in expected:
-            _plugin_class(pk)
+        for pk, updated_at in expected:
+            _plugin_class(pk, updated_at)
         self.assertIsInstance(instances[0], PluginSnippet)
         self.assertEqual(len(instances), len(expected))
 
@@ -161,11 +161,11 @@ class ResolvePluginsTestCase(TestCase):
 
     def test_cache_invalidated_on_snippet_delete(self):
         snippet = self._plugin("on", "pass", active=True)
-        _plugin_class(snippet.pk)  # populate the cache
+        _plugin_class(snippet.pk, snippet.updated_at)  # populate the cache
         snippet.delete()
         # Cache must be cleared so a re-query raises instead of returning a stale class.
         with self.assertRaises(Snippet.DoesNotExist):
-            _plugin_class(snippet.pk)
+            _plugin_class(snippet.pk, snippet.updated_at)
 
 
 class DispatchPluginsTestCase(TestCase):

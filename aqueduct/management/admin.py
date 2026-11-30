@@ -1115,7 +1115,6 @@ class SnippetAdmin(admin.ModelAdmin):
         (None, {"fields": ("name", "type", "active", "order")}),
         ("Code", {"fields": ("code",), "classes": ("wide",)}),
     )
-    change_list_template = "admin/management/snippet/change_list.html"
     change_form_template = "admin/management/snippet/change_form.html"
 
     @staticmethod

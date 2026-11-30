@@ -1,7 +1,7 @@
 {% comment %}
 Limits as a grid: per minute, per hour and per day × requests, input and output tokens, then concurrent requests.
 
-  - rows: LimitSet.rows(...): a row per window ("min"/"hour"/"day", then "concurrent"), each with `cells` of
+  - rows: LimitSet.rows(...): a row per window ("min"/"hour"/"day", then "concurrent" when it is enforced), each with `cells` of
     {"limit", "source", "used"}; `source` lists where the value comes from, most important first, and shows
     as a small label under the value.
   - meters: show each window's use against its limit instead of the plain limit.

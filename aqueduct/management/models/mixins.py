@@ -179,7 +179,9 @@ class LimitSet:
         ``source`` leaves out the kind ``own`` (the object the page is about) and is
         empty without a limit. ``used`` comes from ``usage``, as returned by
         ``gateway.rate_limiting.get_per_token_usage(...)[token_id]``, and is ``None``
-        without it. The last row has ``window`` "concurrent" and a single cell.
+        without it. The last row has ``window`` "concurrent" and a single cell; it is
+        left out when the gateway doesn't enforce the token concurrency limit
+        (``AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED`` off).
         """
 
         def cell(limit: int | None, fields: list[str], used: float | None) -> dict[str, object]:
@@ -194,8 +196,9 @@ class LimitSet:
                 for (key, field), limit in zip(METRICS, limits, strict=True)
             ]
             rows.append({"window": name, "cells": cells})
-        concurrent = cell(self.concurrent_requests_limit, ["concurrent_requests_limit"], None)
-        rows.append({"window": "concurrent", "cells": [concurrent]})
+        if settings.AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED:
+            concurrent = cell(self.concurrent_requests_limit, ["concurrent_requests_limit"], None)
+            rows.append({"window": "concurrent", "cells": [concurrent]})
         return rows
 
     def has_any_rate_limit(self) -> bool:

@@ -16,9 +16,11 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import reverse
 
 from management.admin import OrgAdminForm, TeamAdminForm, UserProfileAdminForm
 from management.models import LimitSet, Org, Team, Token, UserProfile
+from management.tests.helpers import RoleWorld
 
 User = get_user_model()
 
@@ -149,6 +151,17 @@ class LimitSetResolutionTest(SimpleTestCase):
         )
         self.assertEqual(concurrent["cells"][0]["source"], [{"kind": "default", "name": ""}])
 
+    @override_settings(AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=True)
+    def test_rows_end_with_concurrency_when_it_is_enforced(self):
+        rows = LimitSet(concurrent_requests_limit=5).rows()
+        self.assertEqual([row["window"] for row in rows], ["min", "hour", "day", "concurrent"])
+        self.assertEqual(rows[-1]["cells"][0]["limit"], 5)
+
+    @override_settings(AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=False)
+    def test_rows_leave_out_concurrency_when_it_is_not_enforced(self):
+        rows = LimitSet(concurrent_requests_limit=5).rows()
+        self.assertEqual([row["window"] for row in rows], ["min", "hour", "day"])
+
 
 class LimitValidationTest(TestCase):
     def test_valid_multiplier_values_pass(self):
@@ -233,3 +246,32 @@ class AdminFormFieldsTest(TestCase):
             fields = form_class.Meta.fields
             self.assertIn("hourly_limit_multiplier", fields)
             self.assertIn("daily_limit_multiplier", fields)
+
+
+class ConcurrencyRowOnPagesTest(RoleWorld):
+    """Every page with limits shows the concurrency row only while the gateway enforces it."""
+
+    ROW = '<th scope="row" class="whitespace-nowrap font-medium">Concurrent</th>'
+
+    def pages(self):
+        self.client.force_login(self.member)
+        for url in (
+            reverse("token_detail", args=[self.member_key.id]),
+            reverse("settings"),
+            reverse("org"),
+            reverse("team", args=[self.team.id]),
+        ):
+            yield url, self.client.get(url)
+
+    @override_settings(AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=True)
+    def test_shown_when_enforced(self):
+        for url, page in self.pages():
+            with self.subTest(url=url):
+                self.assertContains(page, self.ROW)
+
+    @override_settings(AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=False)
+    def test_hidden_when_not_enforced(self):
+        for url, page in self.pages():
+            with self.subTest(url=url):
+                self.assertContains(page, "Per day")
+                self.assertNotContains(page, self.ROW)

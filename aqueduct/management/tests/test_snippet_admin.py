@@ -6,10 +6,9 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from management.admin import SnippetAdmin, SnippetAdminForm
+from management.admin import SnippetAdminForm
 from management.auth import OIDCBackend
 from management.models import Snippet, SnippetType
-from management.plugins import compile_plugin_class
 from management.tests.helpers import (
     SNIPPET_ORG_CUSTOM,
     SNIPPET_ORG_FROM_FIRST_GROUP,
@@ -258,6 +257,20 @@ class SnippetAdminAuthorizationTestCase(TestCase):
         self.assertContains(resp, 'id="config-default-code"')
         self.assertContains(resp, "class Test(ConfigSnippet)")
 
+    def test_change_form_includes_console_buttons_next_to_type(self):
+        # The config / plugin test console buttons are wired into the change form
+        # beside the type field. The buttons are injected client-side via JS, so we
+        # assert on the markup (CSS hook + the console URLs and labels) that drives
+        # them.
+        self.client.force_login(self.superuser)
+        resp = self.client.get(reverse("admin:management_snippet_add"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "snippet-type-console-buttons")
+        self.assertContains(resp, "Config test console")
+        self.assertContains(resp, "Plugin test console")
+        self.assertContains(resp, reverse("admin:management_snippet_test_console"))
+        self.assertContains(resp, reverse("admin:management_snippet_plugin_test_console"))
+
     def test_non_superuser_staff_forbidden_on_changelist(self):
         self.client.force_login(self.staff)
         resp = self.client.get(self.changelist_url)
@@ -368,13 +381,6 @@ class MyPlugin(PluginSnippet):
 """
 
 
-PLUGIN_BLOCKER = """\
-class Blocker(PluginSnippet):
-    def before_request(self, request, token, body):
-        raise BlockedByPlugin("forbidden by guard", status=403)
-"""
-
-
 @override_settings(ADMIN_SUPERUSER_EMAILS=[SUPERUSER_EMAIL])
 class PluginConsoleTestCase(TestCase):
     def setUp(self):
@@ -402,13 +408,6 @@ class PluginConsoleTestCase(TestCase):
         self.assertContains(resp, "before_request returned transformed body")
         self.assertContains(resp, "after_response ran")
 
-    def test_blocking_plugin_is_reported(self):
-        cls = compile_plugin_class(PLUGIN_BLOCKER)
-        lines = SnippetAdmin._run_plugin_console(cls, {"model": "x"})
-        self.assertEqual(
-            lines, ["before_request -> BlockedByPlugin('forbidden by guard', status=403)"]
-        )
-
     def test_rejects_invalid_code(self):
         resp = self.client.post(
             self.url, {"code": "class P(PluginSnippet):\n  oops", "payload": "{}"}
@@ -421,7 +420,7 @@ class PluginConsoleTestCase(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "Invalid JSON test input")
 
-    def test_plugin_change_form_shows_endpoint_registry(self):
+    def test_plugin_change_form_has_no_endpoint_registry(self):
         snippet = Snippet.objects.create(
             name="ep-guard",
             type=SnippetType.PLUGIN,
@@ -430,13 +429,16 @@ class PluginConsoleTestCase(TestCase):
         )
         resp = self.client.get(reverse("admin:management_snippet_change", args=[snippet.pk]))
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "plugin-endpoint-panel")
-        self.assertContains(resp, 'data-key="chat/completions"')
-        self.assertContains(resp, "plugin-generate-stub")
+        self.assertNotContains(resp, "plugin-endpoint-panel")
+        self.assertNotContains(resp, 'data-key="chat/completions"')
+        self.assertNotContains(resp, "plugin-generate-stub")
 
-    def test_plugin_console_shows_endpoint_registry(self):
+    def test_plugin_console_has_no_endpoint_registry(self):
+        # The manually-maintained endpoint/checkbox list was removed to avoid
+        # drift when new endpoints are added. The plugin test console should no
+        # longer render it.
         resp = self.client.get(self.url)
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "plugin-endpoint-checkboxes")
-        self.assertContains(resp, 'data-key="chat/completions"')
-        self.assertContains(resp, "plugin-generate-stub")
+        self.assertNotContains(resp, "plugin-endpoint-checkboxes")
+        self.assertNotContains(resp, 'data-key="chat/completions"')
+        self.assertNotContains(resp, "plugin-generate-stub")

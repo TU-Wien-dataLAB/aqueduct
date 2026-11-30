@@ -35,7 +35,7 @@ class PluginSnippet:
         The gateway calls this hook as ``before_request(request, token, body)``; the
         ``*args``/``**kwargs`` signature lets a subclass name only the parameters it
         needs. Return the (possibly mutated) body to pass downstream, or ``None``
-        to leave the body unchanged. Raise :class:`BlockedByPlugin` to stop the request.
+        to leave the body unchanged.
         """
 
     def after_response(self, response: RawJsonResponse) -> RawJsonResponse | None:
@@ -55,13 +55,6 @@ class PluginSnippet:
         (e.g. ``chat/completions``). Return a replacement response, or ``None``
         to keep the response unchanged.
         """
-
-
-class BlockedByPlugin(Exception):  # noqa: N818
-    def __init__(self, reason: str, status: int = 403) -> None:
-        super().__init__(reason)
-        self.reason = reason
-        self.status = status
 
 
 def _record_call(plugin: PluginSnippet, start: float) -> None:
@@ -88,7 +81,7 @@ def _plugin_applies(plugin: PluginSnippet, request: Any) -> bool:
 
 
 def before_hook(plugins: list[PluginSnippet], request: Any, token: Any, body: Any) -> Any:
-    for plugin in plugins:
+    for _, plugin in enumerate(plugins):
         if not _plugin_applies(plugin, request):
             continue
         start = time.monotonic()
@@ -139,7 +132,7 @@ def compile_plugin_class(code: str) -> type[PluginSnippet]:
     except SyntaxError as e:
         raise ValidationError(f"Syntax error: {e}") from e
 
-    namespace: dict[str, Any] = {"PluginSnippet": PluginSnippet, "BlockedByPlugin": BlockedByPlugin}
+    namespace: dict[str, Any] = {"PluginSnippet": PluginSnippet}
     try:
         exec(source, namespace)  # noqa: S102
     except Exception as e:

@@ -29,7 +29,6 @@
     }
   }
   </script>
-  <script src="{% static 'js/snippet_plugin_stub.js' %}"></script>
 {% endblock %}
 
 {% block extrastyle %}
@@ -81,40 +80,20 @@
       font-style: italic;
       font-size: 12px;
     }
+    /* Config / Plugin test console buttons shown next to the `type` field. */
+    .snippet-type-console-buttons {
+      display: inline-flex;
+      gap: 0.5rem;
+      margin-left: 0.75rem;
+      vertical-align: middle;
+    }
+    .snippet-type-console-buttons .button.console-console-btn {
+      font-size: 12px;
+      line-height: 1.4;
+      padding: 0.25rem 0.6rem;
+      white-space: nowrap;
+    }
   </style>
-{% endblock %}
-
-{% block after_related_objects %}
-  {{ block.super }}
-  {% if plugin_endpoints %}
-  <div id="plugin-endpoint-panel" style="display:none; margin-top:1rem;">
-    <fieldset class="module aligned">
-      <h2>Plugin endpoints</h2>
-      <div class="form-row">
-        <div class="help" style="margin-bottom:0.5rem;">
-          Check the API endpoints this plugin should run on, then click
-          <strong>Generate plugin stub</strong> to fill the code editor. Endpoints
-          are auto-discovered from the <code>@run_plugins(...)</code> registry.
-        </div>
-        <div id="plugin-endpoint-checkboxes">
-          {% for ep in plugin_endpoints %}
-          <label class="plugin-endpoint-label" style="display:block;margin:0.25rem 0;">
-            <input type="checkbox" class="plugin-endpoint-checkbox"
-              data-key="{{ ep.key }}" data-type="{{ ep.type_name }}"
-              data-kind="{{ ep.response_kind }}" value="{{ ep.key }}">
-            <code>{{ ep.key }}</code>
-            <span class="plugin-endpoint-meta" style="color:var(--body-quiet-color,#6b7280);font-size:12px;">
-              &mdash; {{ ep.type_name }} &middot; {{ ep.response_kind }}
-            </span>
-          </label>
-          {% endfor %}
-        </div>
-        <button type="button" id="plugin-generate-stub" class="button"
-          style="margin-top:0.75rem;">Generate plugin stub</button>
-      </div>
-    </fieldset>
-  </div>
-  {% endif %}
 {% endblock %}
 
 {% block admin_change_form_document_ready %}
@@ -172,19 +151,6 @@
     if (typeSelect) typeSelect.addEventListener("change", maybePrefillDefault);
     maybePrefillDefault();
 
-    const genBtn = document.getElementById("plugin-generate-stub");
-    if (genBtn && editors.length) {
-      genBtn.addEventListener("click", function () {
-        const checks = Array.from(document.querySelectorAll(".plugin-endpoint-checkbox:checked"));
-        const selected = checks.map(function (c) {
-          return {key: c.dataset.key, type_name: c.dataset.type, response_kind: c.dataset.kind};
-        });
-        const code = window.buildPluginStub(selected);
-        editors[0].view.dispatch({
-          changes: {from: 0, to: editors[0].view.state.doc.length, insert: code}
-        });
-      });
-    }
   </script>
   <script>
     // `order` only applies to plugins; lock it live when the type is config.
@@ -206,31 +172,38 @@
       sync();
       typeSel.addEventListener("change", sync);
     })();
-
-    // Show the plugin endpoint panel only for plugin-type snippets and
-    // pre-select checkboxes matching the current code's `endpoints = [...]`.
+  </script>
+  <script>
+    // Show the relevant test console button next to the `type` field:
+    // config snippets get the config console, plugins get the plugin console.
     (function () {
       var typeSel = document.getElementById("id_type");
-      var panel = document.getElementById("plugin-endpoint-panel");
-      function syncPanel() {
-        if (!panel) return;
-        panel.style.display = (typeSel && typeSel.value === "plugin") ? "" : "none";
-      }
-      syncPanel();
-      if (typeSel) typeSel.addEventListener("change", syncPanel);
+      if (!typeSel) return;
 
-      var codeTa = document.querySelector("textarea.snippet-code-input");
-      if (codeTa) {
-        var m = codeTa.value.match(/endpoints\s*=\s*\[([^\]]*)\]/);
-        if (m) {
-          var keys = m[1].split(",").map(function (s) {
-            return s.trim().replace(/^['"]|['"]$/g, "");
-          }).filter(Boolean);
-          document.querySelectorAll(".plugin-endpoint-checkbox").forEach(function (c) {
-            c.checked = keys.indexOf(c.dataset.key) !== -1;
-          });
-        }
+      var host = document.createElement("span");
+      host.className = "snippet-type-console-buttons";
+
+      var configLink = document.createElement("a");
+      configLink.className = "button console-console-btn console-config-btn";
+      configLink.href = "{% url 'admin:management_snippet_test_console' %}";
+      configLink.textContent = "Config test console";
+
+      var pluginLink = document.createElement("a");
+      pluginLink.className = "button console-console-btn console-plugin-btn";
+      pluginLink.href = "{% url 'admin:management_snippet_plugin_test_console' %}";
+      pluginLink.textContent = "Plugin test console";
+
+      host.appendChild(configLink);
+      host.appendChild(pluginLink);
+      typeSel.insertAdjacentElement("afterend", host);
+
+      function syncConsoleButtons() {
+        var isPlugin = typeSel.value === "plugin";
+        configLink.style.display = isPlugin ? "none" : "";
+        pluginLink.style.display = isPlugin ? "" : "none";
       }
+      syncConsoleButtons();
+      typeSel.addEventListener("change", syncConsoleButtons);
     })();
   </script>
 {% endblock %}

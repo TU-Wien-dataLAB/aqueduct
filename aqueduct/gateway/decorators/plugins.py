@@ -7,15 +7,8 @@ from typing import Any, Literal, cast, overload
 from django.core.handlers.asgi import ASGIRequest
 
 from gateway.decorators.types import AsyncView, Decorator, ViewResult
-from gateway.response_error import error_response
 from gateway.response_type import RawStreamingResponse
-from management.plugins import (
-    BlockedByPlugin,
-    PluginSnippet,
-    after_hook,
-    after_streaming_hook,
-    before_hook,
-)
+from management.plugins import PluginSnippet, after_hook, after_streaming_hook, before_hook
 
 ResponseKind = Literal["json", "streaming", "json_or_streaming"]
 
@@ -117,8 +110,7 @@ def generate_plugin_stub(endpoints: list[dict[str, Any]], class_name: str = "MyP
         "\n"
         "        The gateway calls this as ``before_request(request, token, body)``; name\n"
         "        only the parameters you need. Return the (possibly mutated) body to pass\n"
-        "        downstream, or ``None`` to leave the body unchanged. Raise ``BlockedByPlugin``\n"
-        "        to stop the request.\n"
+        "        downstream, or ``None`` to leave the body unchanged.\n"
         '        """'
     )
     lines.append("        request, token, body = args")
@@ -185,10 +177,7 @@ def run_plugins(
             token = kwargs.get("token")
             body = kwargs.get("pydantic_model")
 
-            try:
-                final_body = before_hook(plugins, request, token, body)
-            except BlockedByPlugin as e:
-                return error_response(e.reason, status=e.status)
+            final_body = before_hook(plugins, request, token, body)
 
             if final_body is not None:
                 kwargs["pydantic_model"] = final_body

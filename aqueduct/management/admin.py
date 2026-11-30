@@ -20,7 +20,6 @@ from django.urls.resolvers import URLPattern
 from django.utils.html import format_html
 
 from gateway.config import get_files_api_client, get_router_config
-from gateway.decorators.plugins import get_plugin_endpoint_registry
 from gateway.rate_limiting import get_per_token_usage
 from gateway.response_type import RawJsonResponse
 from management.models import (
@@ -40,7 +39,7 @@ from management.models import (
     VectorStoreFile,
     VectorStoreFileBatch,
 )
-from management.plugins import BlockedByPlugin, PluginSnippet, compile_plugin_class
+from management.plugins import PluginSnippet, compile_plugin_class
 from management.snippets import ConfigSnippet, compile_snippet, get_config_snippet
 
 log = logging.getLogger("aqueduct")
@@ -1070,7 +1069,6 @@ class MyPlugin(PluginSnippet):
 
         Called as ``before_request(request, token, body)``. Return the (possibly
         mutated) body to pass downstream, or ``None`` to leave it unchanged.
-        Raise ``BlockedByPlugin`` to stop the request.
         """
         return None
 
@@ -1149,19 +1147,10 @@ class SnippetAdmin(admin.ModelAdmin):
             return False
         return super().has_delete_permission(request, obj)
 
-    def _plugin_endpoints_context(self) -> list[dict[str, str]]:
-        """Plugin-capable endpoint metadata, keyed for the admin UI."""
-        registry = get_plugin_endpoint_registry()
-        return [
-            {"key": ep.key, "type_name": ep.type_name, "response_kind": ep.response_kind}
-            for ep in registry.values()
-        ]
-
     def changeform_view(
         self, request, object_id=None, form_url="", extra_context=None
     ) -> HttpResponse:
         extra_context = extra_context or {}
-        extra_context["plugin_endpoints"] = self._plugin_endpoints_context()
         extra_context["plugin_default_code"] = PLUGIN_DEFAULT_CODE
         extra_context["config_default_code"] = TEST_CODE_EXAMPLE
         return super().changeform_view(request, object_id, form_url, extra_context)
@@ -1294,7 +1283,6 @@ class SnippetAdmin(admin.ModelAdmin):
             "code": code,
             "payload": payload,
             "results": results,
-            "plugin_endpoints": self._plugin_endpoints_context(),
         }
         request.current_app = self.admin_site.name
         return TemplateResponse(
@@ -1318,9 +1306,6 @@ class SnippetAdmin(admin.ModelAdmin):
 
         try:
             result = plugin.before_request(request, token, body)
-        except BlockedByPlugin as e:
-            lines.append(f"before_request -> BlockedByPlugin({e.reason!r}, status={e.status})")
-            return lines
         except Exception as e:
             lines.append(f"before_request raised {e!r}")
         else:

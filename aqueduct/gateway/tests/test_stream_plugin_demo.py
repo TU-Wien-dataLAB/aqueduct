@@ -21,8 +21,8 @@ from management.plugins import _plugin_class
 STREAMED: list[str] = []
 CALLED: list[str] = []
 
-# The plugin source. Note: only `PluginSnippet` and `BlockedByPlugin` are
-# auto-injected into the namespace (see management.plugins.compile_plugin_class).
+# The plugin source. Note: only `PluginSnippet` is auto-injected into the
+# namespace (see management.plugins.compile_plugin_class).
 STREAM_TAPPER = """\
 from gateway.tests.test_stream_plugin_demo import CALLED
 

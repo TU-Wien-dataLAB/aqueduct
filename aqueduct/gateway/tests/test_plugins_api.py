@@ -23,13 +23,6 @@ class Mutator(PluginSnippet):
 """
 
 
-BLOCKING_PLUGIN = """\
-class Guard(PluginSnippet):
-    def before_request(self, request, token, body):
-        raise BlockedByPlugin("forbidden by guard", status=403)
-"""
-
-
 AFTER_PLUGIN = """\
 from gateway.tests.test_plugins_api import AFTER_CALLS
 class Audit(PluginSnippet):
@@ -159,12 +152,6 @@ class PluginGatewayIntegrationTest(ChatCompletionsBase):
         self.assertIsNotNone(forwarded, "The request should reach the upstream mock.")
         self.assertEqual(forwarded[BODY_EXTRA_KEY], "plugin-added")
 
-    def test_before_hook_can_block(self):
-        seed_plugin("guard", BLOCKING_PLUGIN)
-        resp = self._send_chat_completion(self.MESSAGES)
-        self.assertEqual(resp.status_code, 403)
-        self.assertEqual(resp.json()["error"]["message"], "forbidden by guard")
-
     def test_after_hook_observes_response(self):
         seed_plugin("audit", AFTER_PLUGIN)
         resp = self._send_chat_completion(self.MESSAGES)
@@ -195,13 +182,6 @@ class PluginGatewayIntegrationTest(ChatCompletionsBase):
         resp = self._send_chat_completion(self.MESSAGES)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(EVENTS, ["B", "A"])
-
-    def test_blocking_plugin_short_circuits_later_plugins(self):
-        seed_plugin("guard", BLOCKING_PLUGIN, order=0)
-        seed_plugin("audit", PLUGIN_RECORD_B, order=1)
-        resp = self._send_chat_completion(self.MESSAGES)
-        self.assertEqual(resp.status_code, 403)
-        self.assertEqual(EVENTS, [], "later plugin should not run once an earlier one blocks")
 
     def test_before_pipeline_transforms_for_next_plugin(self):
         seed_plugin("set", PLUGIN_SET_STEP, order=0)

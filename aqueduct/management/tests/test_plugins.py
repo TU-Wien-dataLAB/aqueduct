@@ -3,7 +3,6 @@ from django.test import TestCase
 
 from management.models import Snippet, SnippetType
 from management.plugins import (
-    BlockedByPlugin,
     PluginSnippet,
     _plugin_class,
     after_hook,
@@ -42,16 +41,6 @@ class PluginBaseTestCase(TestCase):
 
     def test_default_endpoints_is_empty(self):
         self.assertEqual(PluginSnippet.endpoints, [])
-
-    def test_blocked_by_plugin_defaults(self):
-        e = BlockedByPlugin("nope")
-        self.assertEqual(e.reason, "nope")
-        self.assertEqual(e.status, 403)
-        self.assertEqual(str(e), "nope")
-
-    def test_blocked_by_plugin_custom_status(self):
-        e = BlockedByPlugin("nope", status=429)
-        self.assertEqual(e.status, 429)
 
 
 class CompilePluginTestCase(TestCase):
@@ -199,26 +188,6 @@ class DispatchPluginsTestCase(TestCase):
         result = before_hook(plugins, _FakeRequest("chat/completions"), "tok", body)
         self.assertEqual(result, {"x": 0, "a": 1})
         self.assertEqual(calls, ["a", "b"])
-
-    def test_before_hook_blocked_propagates(self):
-        def blocker(request, token, body):
-            raise BlockedByPlugin("denied")
-
-        reached = []
-
-        def a(request, token, body):
-            reached.append("a")
-            return body
-
-        plugins = [
-            self._make(before=a),
-            self._make(before=blocker),
-            self._make(before=lambda r, t, b: None),
-        ]
-        with self.assertRaises(BlockedByPlugin) as ctx:
-            before_hook(plugins, _FakeRequest("chat/completions"), "tok", {})
-        self.assertEqual(ctx.exception.reason, "denied")
-        self.assertEqual(reached, ["a"])
 
     def test_before_hook_records_processing_time(self):
         p = self._make(before=lambda r, t, b: b)

@@ -99,13 +99,10 @@ class OIDCBackend(OIDCAuthenticationBackend):
         if admin_group and admin_group in team_names:
             group = UserGroup.ADMIN
 
-        admin_superuser_emails = getattr(settings, "ADMIN_SUPERUSER_EMAILS", [])
-        is_superuser_email = user.email and user.email.lower() in admin_superuser_emails
-
         profile.group = group
         profile.save()
 
-        is_superuser = (group == UserGroup.ADMIN) or is_superuser_email
+        is_superuser = group == UserGroup.ADMIN
         user.is_staff = is_superuser
         user.is_superuser = is_superuser
         user.save()

@@ -9,7 +9,7 @@ from django.views import View
 from django.views.generic import CreateView, DeleteView, DetailView, UpdateView
 
 from management.forms import TeamCreateForm
-from management.models import ServiceAccount, Team, UserProfile
+from management.models import LimitSet, ServiceAccount, Team, UserProfile
 
 # Removed Http404 as it wasn't used directly
 # Import base views/mixins and models/forms
@@ -225,7 +225,8 @@ class TeamDetailView(BaseTeamView, DetailView):
 
         # Now check if the user has permission to view this team
         # Users should see teams they are members of OR if they are admin of the team's org.
-        if self.team not in self.get_teams_for_user():
+        # Checked against the team's org, not the org a platform admin switched to.
+        if not self.profile.visible_teams(self.team_org).filter(pk=self.team.pk).exists():
             messages.error(
                 request, f"You do not have permission to view the team '{self.team.name}'."
             )
@@ -245,7 +246,8 @@ class TeamDetailView(BaseTeamView, DetailView):
         # is_team_admin checks org admin status implicitly
         context["is_team_admin"] = self.profile.is_team_admin(self.team)
 
-        context["org_object"] = self.team_org  # Pass the org object for limit display
+        context["org_object"] = self.team_org
+        context["limit_rows"] = LimitSet.from_objects(self.team, [self.team_org]).rows(own="team")
 
         context["service_accounts"] = self.team.service_accounts.select_related(
             "token__user__profile"

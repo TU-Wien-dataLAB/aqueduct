@@ -12,7 +12,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.generic import TemplateView, UpdateView, View
 
 from management.forms import OrgLimitsForm
-from management.models import Org
+from management.models import LimitSet, Org
 from management.views.base import ORG_SESSION_KEY, BaseAqueductView
 
 
@@ -42,6 +42,7 @@ class OrgView(BaseAqueductView, TemplateView):
             team.week = by_team.get(team.id)  # type: ignore[attr-defined]
         context["teams"] = teams
         context["org_object"] = self.org
+        context["limit_rows"] = LimitSet.from_objects(self.org).rows(own="org")
         return context
 
 

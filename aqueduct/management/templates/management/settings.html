@@ -32,6 +32,14 @@
         </div>
     </section>
 
+    <section class="card bg-base-200" aria-labelledby="limits-title">
+        <div class="card-body gap-3">
+            <h2 id="limits-title" class="card-title">{% translate "Your limits" %}</h2>
+            <p class="muted text-sm">{% translate "Each of your personal keys gets these limits, unless the key has its own." %}</p>
+            {% include "management/_limits.html" with rows=limit_rows %}
+        </div>
+    </section>
+
     <section class="card bg-base-200" aria-labelledby="appearance-title">
         <div class="card-body gap-4">
             <div class="flex flex-col gap-1">

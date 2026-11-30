@@ -155,8 +155,8 @@
 <section class="card max-w-3xl bg-base-200" aria-labelledby="team-limits-title">
     <div class="card-body gap-3">
         <h2 id="team-limits-title" class="card-title">{% translate "Limits" %}</h2>
-        <p class="muted text-sm">{% translate "Per service-account key. A dash means the team sets none and the organization default applies." %}</p>
-        {% include "management/_limits_table.html" with first=team first_title=_("Team") second=org_object second_title=_("Organization default") %}
+        <p class="muted text-sm">{% translate "Per service-account key, unless the key has its own. Values marked organization are the organization's defaults, which apply where the team sets none." %}</p>
+        {% include "management/_limits.html" with rows=limit_rows %}
     </div>
 </section>
 {% endblock %}

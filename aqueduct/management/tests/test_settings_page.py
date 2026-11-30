@@ -17,6 +17,18 @@ class SettingsPageTest(RoleWorld):
         self.assertContains(page, "You are not in a team.")
         self.assertContains(page, "1 of 3")
 
+    def test_shows_the_persons_limits_and_where_they_come_from(self):
+        self.org.input_tokens_per_minute = 2000
+        self.org.save()
+        self.solo.profile.requests_per_minute = 7
+        self.solo.profile.save()
+        page = self.as_user(self.solo).get(reverse("settings"))
+        self.assertContains(page, "Your limits")
+        self.assertContains(page, '<span class="tabular-nums">420</span>')  # 7 a minute, per hour
+        self.assertContains(page, '<span class="muted block text-xs">personal</span>')
+        self.assertContains(page, '<span class="muted block text-xs">organization</span>')
+        self.assertContains(page, '<span class="muted block text-xs">system default</span>')
+
     def test_signed_out_visitors_go_to_sign_in(self):
         response = self.client.get(reverse("settings"))
         self.assertEqual(response.status_code, 302)

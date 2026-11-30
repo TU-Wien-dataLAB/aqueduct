@@ -20,6 +20,7 @@ from django.urls.resolvers import URLPattern
 from django.utils.html import format_html
 
 from gateway.config import get_files_api_client, get_router_config
+from gateway.plugin_examples import build_api_examples
 from gateway.rate_limiting import get_per_token_usage
 from gateway.response_type import RawJsonResponse
 from management.models import (
@@ -1282,6 +1283,7 @@ class SnippetAdmin(admin.ModelAdmin):
             "code": code,
             "payload": payload,
             "results": results,
+            "api_list": build_api_examples(),
         }
         request.current_app = self.admin_site.name
         return TemplateResponse(

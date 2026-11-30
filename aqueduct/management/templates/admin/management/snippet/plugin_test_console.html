@@ -22,6 +22,26 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 13px;
     }
+    .api-example-block {
+      margin-bottom: 1rem;
+    }
+    .api-example-block h4 {
+      margin: 0 0 0.25rem;
+    }
+    .example-code {
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: var(--body-bg, #fff);
+      border: 1px solid var(--border-color, #ccc);
+      border-radius: 4px;
+      padding: 0.75rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.4;
+      max-height: 24rem;
+      overflow: auto;
+      margin: 0;
+    }
   </style>
 {% endblock %}
 
@@ -60,11 +80,32 @@
             </ul>
           </div>
         </div>
+        <div class="form-row">
+          <label for="id_api">API endpoint:</label>
+          <select id="id_api" name="api" class="plugin-console-input">
+            <option value="">-- Select an API endpoint --</option>
+          </select>
+          <div class="help">
+            Which API endpoint the plugin targets. The list is derived from the
+            <code>@run_plugins</code> annotations on each view, so it stays in sync as
+            endpoints are added or removed. Select an endpoint to preview a sample
+            request body and response body (JSON or streaming SSE).
+          </div>
+        </div>
       </fieldset>
       <div class="submit-row">
         <input type="submit" value="Run test" class="default">
       </div>
     </form>
+
+    <fieldset class="module aligned" id="api-examples" style="display:none;">
+      <h2>Request / response example</h2>
+      <div class="form-row">
+        <label>Request body (JSON):</label>
+        <pre id="api-request-example" class="example-code"></pre>
+      </div>
+      <div id="api-response-examples"></div>
+    </fieldset>
 
     {% if results %}
       <fieldset class="module aligned">
@@ -78,6 +119,8 @@
     {% endif %}
   </div>
 </div>
+
+{{ api_list|json_script:"api-list-data" }}
 
 <script type="importmap">
 {
@@ -132,6 +175,53 @@
     editors.forEach(function (item) {
       item.ta.value = item.view.state.doc.toString();
     });
+  });
+
+  // ---- API endpoint picker (populated from the live @run_plugins registry) ----
+  const apiSelect = document.getElementById("id_api");
+  const apiData = JSON.parse(document.getElementById("api-list-data").textContent);
+  const examplesPanel = document.getElementById("api-examples");
+  const requestPre = document.getElementById("api-request-example");
+  const responseContainer = document.getElementById("api-response-examples");
+
+  function kindLabel(kind) {
+    if (kind === "streaming") return "(streaming)";
+    if (kind === "json") return "(json)";
+    return "(json/streaming)";
+  }
+
+  apiData.forEach(function (entry) {
+    const opt = document.createElement("option");
+    opt.value = entry.key;
+    opt.textContent = entry.key + " " + kindLabel(entry.response_kind);
+    apiSelect.appendChild(opt);
+  });
+
+  function renderExample(entry) {
+    if (!entry) {
+      examplesPanel.style.display = "none";
+      return;
+    }
+    examplesPanel.style.display = "";
+    requestPre.textContent = entry.request_example;
+    responseContainer.innerHTML = "";
+    entry.response_examples.forEach(function (ex) {
+      const block = document.createElement("div");
+      block.className = "api-example-block";
+      const h4 = document.createElement("h4");
+      h4.textContent = "Response (" + ex.label + "):";
+      const pre = document.createElement("pre");
+      pre.className = "example-code";
+      pre.textContent = ex.content;
+      block.appendChild(h4);
+      block.appendChild(pre);
+      responseContainer.appendChild(block);
+    });
+  }
+
+  apiSelect.addEventListener("change", function () {
+    const entry = apiData.find(function (e) { return e.key === apiSelect.value; });
+    renderExample(entry || null);
   });
 
 </script>

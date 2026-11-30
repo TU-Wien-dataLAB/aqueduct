@@ -442,3 +442,40 @@ class PluginConsoleTestCase(TestCase):
         self.assertNotContains(resp, "plugin-endpoint-checkboxes")
         self.assertNotContains(resp, 'data-key="chat/completions"')
         self.assertNotContains(resp, "plugin-generate-stub")
+
+    def test_api_list_picker_renders_registry_endpoints(self):
+        # The picker is populated from the live @run_plugins registry, so it must
+        # expose known endpoints without re-introducing a static checkbox list.
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'id="id_api"')
+        self.assertContains(resp, 'id="api-examples"')
+        self.assertContains(resp, 'id="api-list-data"')
+        # Options are injected client-side from the embedded registry data, so
+        # assert on the data rather than server-rendered <option> tags.
+        keys = [item["key"] for item in json.loads(self._api_list_json(resp))]
+        self.assertIn("chat/completions", keys)
+        self.assertIn("embeddings", keys)
+        self.assertIn("audio/speech", keys)
+        self.assertNotContains(resp, "plugin-endpoint-checkboxes")
+        self.assertNotContains(resp, 'data-key="chat/completions"')
+
+    @staticmethod
+    def _api_list_json(resp) -> str:
+        html = resp.content.decode()
+        start = html.index('id="api-list-data"') + len('id="api-list-data"')
+        start = html.index(">", start) + 1
+        end = html.index("</script>", start)
+        return html[start:end]
+
+    def test_api_list_data_includes_request_and_response_examples(self):
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, 200)
+        payload = json.loads(self._api_list_json(resp))
+        chat = next(item for item in payload if item["key"] == "chat/completions")
+        self.assertIn("messages", chat["request_example"])
+        kinds = {ex["kind"] for ex in chat["response_examples"]}
+        self.assertEqual(kinds, {"json", "streaming"})
+        # JSON-only endpoints expose only a JSON example.
+        embeddings = next(item for item in payload if item["key"] == "embeddings")
+        self.assertEqual([ex["kind"] for ex in embeddings["response_examples"]], ["json"])

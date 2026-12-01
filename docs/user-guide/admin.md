@@ -105,8 +105,9 @@ class MyConfig(ConfigSnippet):
         return "user"
 ```
 
-Only emails on this list are allowed to use the Snippet admin (editing and the
-test console).
+This is the bootstrap mechanism for the first admins: list the emails of the
+users who should be able to manage snippets. On login they become superusers,
+and any superuser may use the Snippet admin (editing and the test console).
 
 ## Managing User Permissions
 

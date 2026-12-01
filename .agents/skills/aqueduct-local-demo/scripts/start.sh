@@ -49,6 +49,7 @@ export OIDC_RP_CLIENT_SECRET="ZXhhbXBsZS1hcHAtc2VjcmV0"
 export OIDC_OP_AUTHORIZATION_ENDPOINT="http://localhost:${DEX_PORT}/dex/auth"
 export OIDC_OP_TOKEN_ENDPOINT="http://localhost:${DEX_PORT}/dex/token"
 export OIDC_OP_USER_ENDPOINT="http://localhost:${DEX_PORT}/dex/userinfo"
+export ADMIN_SUPERUSER_EMAILS="${DEMO_EMAIL}"
 
 sed \
   -e "s|http://localhost:5556|http://localhost:${DEX_PORT}|g" \

@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from django import forms
-from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.models import Group, User
@@ -1118,14 +1117,8 @@ class SnippetAdmin(admin.ModelAdmin):
     )
     change_form_template = "admin/management/snippet/change_form.html"
 
-    @staticmethod
-    def _allowed_emails() -> set[str]:
-        return {e.lower() for e in getattr(settings, "ADMIN_SUPERUSER_EMAILS", [])}
-
     def _is_allowed_superuser(self, user) -> bool:
-        if not user.is_superuser:
-            return False
-        return bool(user.email and user.email.lower() in self._allowed_emails())
+        return bool(user.is_superuser)
 
     def has_view_permission(self, request, obj=None) -> bool:
         if not self._is_allowed_superuser(request.user):

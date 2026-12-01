@@ -83,6 +83,16 @@ disable this. It only applies when OAuth group management is enabled (see
 > is **superuser-only** and there is **no sandboxing**. The **test console** lets
 > you run a snippet against a sample input before saving (also superuser-only).
 
+### Auto-admin via `ADMIN_SUPERUSER_EMAILS`
+
+Set the `ADMIN_SUPERUSER_EMAILS` environment variable to a comma-separated list
+of emails that are always made admins (`is_staff` + `is_superuser`) on login,
+regardless of their group. Leave it empty (default) to disable this.
+
+This is the bootstrap mechanism for the first admins: list the emails of the
+users who should be able to manage snippets. On login they become superusers,
+and any superuser may use the Snippet admin (editing and the test console).
+
 ## Managing User Permissions
 
 Admins can manage the permissions of other users through the Django Admin

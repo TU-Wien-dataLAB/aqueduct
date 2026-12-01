@@ -89,8 +89,9 @@ Set the `ADMIN_SUPERUSER_EMAILS` environment variable to a comma-separated list
 of emails that are always made admins (`is_staff` + `is_superuser`) on login,
 regardless of their group. Leave it empty (default) to disable this.
 
-Only emails on this list are allowed to use the Snippet admin (editing and the
-test console).
+This is the bootstrap mechanism for the first admins: list the emails of the
+users who should be able to manage snippets. On login they become superusers,
+and any superuser may use the Snippet admin (editing and the test console).
 
 ## Managing User Permissions
 

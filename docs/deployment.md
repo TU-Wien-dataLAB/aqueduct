@@ -69,6 +69,80 @@ model or MCP server lacks a unique ID. A missing MCP config file means no MCP
 servers are configured, in the sync and at runtime; the sync logs a warning and
 continues.
 
+## Custom themes
+
+On the management UI's Settings page, each person picks a light theme, a dark theme, and
+whether to follow the device or stay light or dark; the sun and moon button switches between
+the two picks. Beside Light and Dark, it offers Wireframe, Nord, Cupcake, Riso and High contrast light as
+light themes and Black, Night, Synthwave, Phosphor and High contrast dark as dark ones, each in the same place
+as its light counterpart, from `management/builtin_themes/`: daisyUI's themes, with
+a calmer primary color in Cupcake, Night and Nord, and calmer colors overall in Synthwave; Riso, a risograph
+print, Phosphor, a green-phosphor terminal, and the two high contrast themes are Aqueduct's own. To offer more, set
+`THEMES_DIR` to a directory of CSS files; in Helm, set `themes` to a map of file name to
+CSS instead. A file named like a built-in theme replaces it. The app reads the files once, so restart it after changing them; Helm
+restarts the web pods when `themes` changes.
+
+When a device asks for more contrast (`prefers-contrast: more`, such as macOS's Increase contrast), the page
+shows `high-contrast-light` or `high-contrast-dark` in place of the theme picked for that scheme, as long as
+that theme is offered. A file of your own named like one of them replaces it here too.
+
+`BUILTIN_LIGHT_THEMES` and `BUILTIN_DARK_THEMES` name the built-in themes Settings offers,
+comma-separated and in order: the Nth light theme sits beside the Nth dark one. Unset, they
+offer all ten in the order above; set to an empty string, none. Light and Dark are always
+offered, and your own themes follow the built-in ones in file name order. In Helm, set
+`builtinLightThemes` and `builtinDarkThemes` to lists.
+
+`DEFAULT_LIGHT_THEME` and `DEFAULT_DARK_THEME` name the theme each scheme shows to people who
+have not picked one, or whose pick is no longer offered: any offered theme of that scheme,
+built-in or your own. Unset, it is Light or Dark. In Helm, set `defaultLightTheme` and
+`defaultDarkTheme`. A theme someone picked stays picked.
+
+A name in these settings that is not an offered theme of the right scheme is ignored and logged
+at `ERROR`.
+
+A file `<id>.css` becomes the theme `<id>`, labelled with its name, capitalized, with `-`
+and `_` read as spaces. The id may hold letters, digits, `-` and `_`, and cannot be `system`, `light` or
+`dark`. The file holds one `[data-theme="<id>"]` rule, without `html` in front, so the
+Settings page can preview it. The rule declares `color-scheme: light` or `dark`, which makes it a light or dark theme;
+it starts from that scheme's variables and sets only the ones it changes:
+
+```css
+[data-theme="aqueduct"] {
+  color-scheme: light;
+  --color-primary: #006699;
+  --color-primary-content: #ffffff;
+  --radius-box: .25rem;
+  --radius-field: .25rem;
+  --aq-btn-radius: .25rem;
+}
+```
+
+A theme may set colors, radii and effects:
+
+- daisyUI's colors: `--color-base-100`, `-200`, `-300` and `--color-base-content`, and
+  `--color-primary`, `secondary`, `accent`, `neutral`, `info`, `success`, `warning` and
+  `error`, each with its `-content` color.
+- Aqueduct's colors: `--aq-muted` for secondary text; `--aq-link`, `--aq-ok`, `--aq-warn`
+  and `--aq-err` for the primary, success, warning and error colors as text, which a theme
+  whose colors are light fills darkens; `--aq-band`, `--aq-band-content`, `--aq-band-muted` and `--aq-band-link` for the
+  footer, and for the charts `--viz-in`, `--viz-track`, `--tok-cached`,
+  `--tok-new` and `--tok-out`.
+- Radii: `--radius-box` for cards, `--radius-field` for inputs and small panels,
+  `--radius-selector` for checkboxes and toggles, and `--aq-btn-radius` for buttons
+  (`9999px` by default, a pill).
+- Effects: daisyUI's `--border` for the width of borders (`1px` by default), and, off by default,
+  `--depth` (`0` or `1`) for shading on buttons and inputs and `--noise` (`0` or `1`) for grain on
+  buttons and badges; and Aqueduct's, also off by default: `--aq-texture`, a background image laid over the whole page, text included, so keep it
+  faint; `--aq-texture-position`, `fixed` to keep the texture on the screen (Phosphor's scanlines) or
+  `absolute` to scroll it with the page (Riso's paper); `--aq-card-shadow`, a `box-shadow` for cards; and `--aq-glow`, a `text-shadow` for all text.
+  Riso and Phosphor use each of them. A theme's file cannot contain `</`, so write `<` in a
+  `data:` URL as `%3C`.
+
+`management/static/css/aqueduct-theme.css` holds the light and dark values. The built-in
+daisyUI themes show how to set Aqueduct's colors from a theme's own, keeping text at 4.5:1
+contrast. A file that
+breaks a rule is left out and logged at `ERROR`. Each choice is kept in the viewer's browser.
+
 ## Database
 
 The chart ships one PostgreSQL backend, the **CloudNativePG cluster**
@@ -181,6 +255,81 @@ lease cannot be renewed; the gateway stops forwarding that stream.
 A Redis refresh error also stops forwarding. Release is best effort, as with
 other cleanup paths. A reservation released after its lease expired cannot
 remove a newer reservation.
+
+## Metrics
+
+Every web pod serves Prometheus metrics at `/metrics`. The endpoint is off
+unless `AQUEDUCT_METRICS_TOKEN` is set, and then answers only requests that send
+`Authorization: Bearer <token>`:
+
+| Request | Response |
+|---|---|
+| `AQUEDUCT_METRICS_TOKEN` unset or empty | `404`, as for any path without a route |
+| Token missing or wrong | `401` |
+| Correct token | `200`, Prometheus text format |
+
+### Enabling with Helm
+
+Add the token to an existing Secret, then set:
+
+```yaml
+metrics:
+  enabled: true
+  existingSecret: aqueduct-secrets   # required when enabled
+  existingSecretKey: METRICS_TOKEN   # default
+  podMonitor:
+    enabled: true                    # needs the Prometheus Operator CRDs
+    interval: 30s                    # default
+```
+
+The web pods read `AQUEDUCT_METRICS_TOKEN` from the Secret. The PodMonitor
+selects only the web pods, scrapes their `http` port at `/metrics`, and sends the
+token from the same Secret. It picks up every replica, including the extra pod of
+a rolling update. Rendering fails if `metrics.enabled` is set without
+`metrics.existingSecret`.
+
+### Reported metrics
+
+All values are read when Prometheus scrapes; nothing is counted in the process.
+*Per pod* metrics describe the pod that answered. *Gateway-wide* metrics read
+shared state, so every pod reports the same value: aggregate them with
+`max by (model)` (or `max by (model, status)`), not `sum`.
+
+| Metric | Type | Labels | Scope | Meaning |
+|---|---|---|---|---|
+| `aqueduct_build_info` | gauge | `version` | per pod | Always 1; the running Aqueduct version |
+| `aqueduct_db_up` | gauge | | per pod | 1 if the database answers a query |
+| `aqueduct_redis_up` | gauge | | per pod | 1 if the Redis used for concurrency limiting answers `PING` |
+| `aqueduct_db_pool_size` | gauge | | per pod | Connections open in the pool |
+| `aqueduct_db_pool_available` | gauge | | per pod | Idle connections in the pool; in use = size − available |
+| `aqueduct_db_pool_max` | gauge | | per pod | Maximum pool size |
+| `aqueduct_db_pool_requests_waiting` | gauge | | per pod | Requests waiting for a pool connection |
+| `aqueduct_db_pool_requests_total` | counter | | per pod | Connections requested from the pool |
+| `aqueduct_db_pool_requests_errors_total` | counter | | per pod | Pool requests that failed, for example by timing out |
+| `aqueduct_db_pool_connections_lost_total` | counter | | per pod | Pool connections found broken |
+| `aqueduct_db_pool_wait_seconds_total` | counter | | per pod | Time spent waiting for pool connections |
+| `aqueduct_inflight_requests` | gauge | `model` | gateway-wide | Requests holding a concurrency slot of the model |
+| `aqueduct_model_concurrency_limit` | gauge | `model` | gateway-wide | Concurrent requests allowed for the model |
+| `aqueduct_requests_last_minute` | gauge | `model`, `status` | gateway-wide | Requests in the last 60 seconds by HTTP status code, `pending` while unfinished |
+| `aqueduct_scrape_duration_seconds` | gauge | | per pod | Time spent collecting the Aqueduct metrics |
+
+The standard `process_*` and `python_*` metrics of the Prometheus client are
+included too.
+
+`model` is the model's name in the router config, so requests for an alias count
+under the model it points to. Only models in the router config are reported.
+There are no labels for users, tokens, organizations or paths.
+`aqueduct_requests_last_minute` counts recorded requests, so it leaves out
+requests rejected before a request record exists. The pool counters count since
+the pod's pool started, and the pool metrics are left out when no connection
+pool is configured (SQLite).
+
+A scrape always answers `200`. If the database does not answer,
+`aqueduct_db_up` is 0 and `aqueduct_requests_last_minute` is left out; if Redis
+does not answer, `aqueduct_redis_up` is 0 and `aqueduct_inflight_requests` is
+left out. A scrape takes at most one pool connection, waits for it at most
+`HEALTH_DB_TIMEOUT` seconds and gives it back before answering. PostgreSQL cancels
+its queries after about 1 second, and its Redis calls time out after about 1 second.
 
 ## Upgrading
 

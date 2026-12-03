@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from django import forms
-from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.models import Group, User
@@ -638,15 +637,16 @@ class TokenAdmin(admin.ModelAdmin):
     def _token_limits(self, token: Token) -> LimitSet:
         """Resolve the effective ``LimitSet`` from already-selected-related data.
 
-        Equivalent to ``token.get_limit()`` but reuses the prefetched
-        ``user__profile__org`` / ``service_account__team__org`` relations instead
-        of re-fetching the token (avoids an N+1 on the changelist).
+        Equivalent to ``token.get_limits()`` (key, then team or person, then org)
+        but reuses the prefetched ``user__profile__org`` /
+        ``service_account__team__org`` relations instead of re-fetching them
+        (avoids an N+1 on the changelist).
         """
         if token.service_account:
             team = token.service_account.team
-            return LimitSet.from_objects(team, [team.org])
+            return LimitSet.from_objects(token, [team, team.org])
         profile = token.user.profile
-        return LimitSet.from_objects(profile, [profile.org])
+        return LimitSet.from_objects(token, [profile, profile.org])
 
     def _usage_percent(self, token: Token, window_name: str, window_index: int) -> str:
         limits = self._token_limits(token)
@@ -1084,14 +1084,8 @@ class SnippetAdmin(admin.ModelAdmin):
     )
     change_list_template = "admin/management/snippet/change_list.html"
 
-    @staticmethod
-    def _allowed_emails() -> set[str]:
-        return {e.lower() for e in getattr(settings, "ADMIN_SUPERUSER_EMAILS", [])}
-
     def _is_allowed_superuser(self, user) -> bool:
-        if not user.is_superuser:
-            return False
-        return bool(user.email and user.email.lower() in self._allowed_emails())
+        return bool(user.is_superuser)
 
     def has_view_permission(self, request, obj=None) -> bool:
         if not self._is_allowed_superuser(request.user):

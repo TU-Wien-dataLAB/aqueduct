@@ -1,74 +1,219 @@
 import datetime as dt
-import json
+import math
+from collections.abc import Callable, Iterable
 from datetime import timedelta
 from typing import Any
 
 from django.conf import settings
-from django.db.models import (
-    Avg,
-    BooleanField,
-    Count,
-    ExpressionWrapper,
-    F,
-    FloatField,
-    Q,
-    QuerySet,
-    Sum,
-    Value,
-)
-from django.db.models.functions import NullIf, TruncDay, TruncHour, TruncMinute
+from django.contrib.humanize.templatetags.humanize import intcomma
+from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet, Sum
+from django.db.models.functions import TruncDay, TruncHour, TruncMinute
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.formats import date_format
+from django.utils.http import urlencode
+from django.utils.translation import gettext, ngettext
+from django.utils.translation import gettext_lazy as _
 from django.views.generic import TemplateView
 
 from gateway.config import get_router_config
 from management.models import Org, Request, Token
+from management.templatetags.ui import compact, percent
 from management.views.base import BaseAqueductView
+from management.views.requests import SPANS, STATUSES
+
+TOTALS = {
+    "requests": Count("id"),
+    **{name: Count("id", filter=q) for name, q in STATUSES.items()},
+    "input": Sum("input_tokens", default=0),
+    "cached": Sum("cached_input_tokens", default=0),
+    "output": Sum("output_tokens", default=0),
+    "reasoning": Sum("reasoning_tokens", default=0),
+}
+"""The figures of a group of requests: counts per status and token sums."""
+FIGURES = {
+    **TOTALS,
+    "response_ms": Sum("response_time_ms", default=0),
+    "responses": Count("response_time_ms"),
+}
+"""TOTALS, and the sum and number of response times that an average over groups needs."""
+STEPS: dict[str, tuple[timedelta, Any, str, str, str]] = {
+    "minute": (
+        timedelta(minutes=1),
+        TruncMinute,
+        "H:i",
+        _("Tokens per minute"),
+        _("Requests per minute"),
+    ),
+    "hour": (timedelta(hours=1), TruncHour, "H:00", _("Tokens per hour"), _("Requests per hour")),
+    "day": (timedelta(days=1), TruncDay, "j M", _("Tokens per day"), _("Requests per day")),
+}
+"""Each time bucket's length, its database function, its label format and the chart titles."""
+SPAN_STEPS = {"1h": "minute", "1d": "hour", "1w": "day", "1m": "day"}
+"""The time bucket of each time frame; the Requests log's SPANS give the time frames' lengths."""
+STATUS_ROWS = (
+    ("ok", _("OK"), "2xx, 3xx", "ok", "st-ok"),
+    ("rate_limited", _("Rate-limited"), "429", "warning", "st-warn"),
+    ("client_error", _("Client error"), "4xx", "off", "st-off"),
+    ("server_error", _("Server error"), "5xx", "failed", "st-err"),
+)
+AXIS_LABELS, SPARK_BARS, TOP_ROWS, FAILED_ALERT_PERCENT = 8, 12, 10, 2
 
 
-def _bucket_config_for_range(
-    start_time: dt.datetime, end_time: dt.datetime
-) -> tuple[timedelta, Any]:
-    """Determine bucket delta and round function for a custom time range."""
-    duration = end_time - start_time
-    if duration <= timedelta(hours=2):
-        delta = timedelta(minutes=1)
-        round_time = lambda d: d.replace(second=0, microsecond=0)
-    elif duration <= timedelta(days=2):
-        delta = timedelta(hours=1)
-        round_time = lambda d: d.replace(minute=0, second=0, microsecond=0)
-    else:
-        delta = timedelta(days=1)
-        round_time = lambda d: d.replace(hour=0, minute=0, second=0, microsecond=0)
-    return delta, round_time
+def _is_id(value: str) -> bool:
+    """ASCII digits only: `str.isdigit()` also accepts characters like "²" that `int()` rejects."""
+    return value.isascii() and value.isdigit()
 
 
-def get_all_buckets(start_time: dt.datetime, now: dt.datetime, freq_label: str) -> list[int]:
-    points = []
-    if freq_label == "1h":
-        # one point per minute
-        delta = timedelta(minutes=1)
-        round_time = lambda d: d.replace(second=0, microsecond=0)
-    elif freq_label == "1d":
-        # one point per hour
-        delta = timedelta(hours=1)
-        round_time = lambda d: d.replace(minute=0, second=0, microsecond=0)
-    elif freq_label == "1m":
-        # one point per day
-        delta = timedelta(days=1)
-        round_time = lambda d: d.replace(hour=0, minute=0, second=0, microsecond=0)
-    elif freq_label == "custom":
-        delta, round_time = _bucket_config_for_range(start_time, now)
-    else:
-        # one point per day (1w fallback)
-        delta = timedelta(days=1)
-        round_time = lambda d: d.replace(hour=0, minute=0, second=0, microsecond=0)
+def _with_shares(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add each row's tokens, new input, and whether its failures deserve a red flag."""
+    for row in rows:
+        row["tokens"] = row["input"] + row["output"]
+        row["new_input"] = max(row["input"] - row["cached"], 0)
+        row["failing"] = 100 * row["failed"] > FAILED_ALERT_PERCENT * row["requests"]
+    return rows
 
-    d = round_time(start_time)
-    end_time = round_time(now)
-    while d <= end_time:
-        points.append(int(d.timestamp() * 1000))
-        d = d + delta
-    return points
+
+def show_tokens(count: float) -> str:
+    return ngettext("%(count)s token", "%(count)s tokens", count) % {"count": compact(count)}
+
+
+def show_requests(count: float) -> str:
+    return ngettext("%(count)s request", "%(count)s requests", count) % {"count": intcomma(count)}
+
+
+def _bars(
+    groups: list[tuple[str, Any]],
+    parts_of: Callable[[Any], tuple[tuple[str, str, float], ...]],
+    show: Callable[[float], str],
+) -> tuple[list[dict[str, Any]], float]:
+    """A bar per labelled group of figures, stacked from its (CSS class, name, amount) parts,
+    scaled to the tallest bar; and the tallest bar's amount."""
+    parts = [parts_of(figures) for _, figures in groups]
+    sums = [sum(amount for *_, amount in each) for each in parts]
+    top = max(sums, default=0)
+    bars = [
+        {
+            "heading": heading,
+            "text": show(total),
+            "height": round(100 * total / top) if top else 0,
+            "segments": [(css, round(100 * n / top)) for css, _, n in each if n],
+            "parts": [(css, name, intcomma(n)) for css, name, n in each] if total else [],
+        }
+        for (heading, _), each, total in zip(groups, parts, sums, strict=True)
+    ]
+    return bars, top
+
+
+def spark(points: list[tuple[str, float]], show: Callable[[float], str]) -> list[dict[str, Any]]:
+    """A small bar chart for _spark.html: a bar per (heading, amount), scaled to the largest."""
+    return _bars(points, lambda amount: (("i", "", amount),), show)[0]
+
+
+def usage_rows(reqs: QuerySet[Request], step: str, by: str | None = None) -> list[dict[str, Any]]:
+    """The FIGURES of the requests per `step` long time bucket (`period`), model, and the
+    request field `by` (`item`), in one pass. The page's totals, charts and tables are sums of
+    these rows, not a pass each over the same requests."""
+    groups = {"period": STEPS[step][1]("timestamp"), **({"item": F(by)} if by else {})}
+    return list(reqs.annotate(**groups).values("model", *groups).annotate(**FIGURES).order_by())
+
+
+def _grouped(rows: list[dict[str, Any]], key: Callable[[dict[str, Any]], Any]) -> dict[Any, list]:
+    """The rows per `key(row)`, in the order the keys first appear."""
+    groups: dict[Any, list[dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(key(row), []).append(row)
+    return groups
+
+
+def _sum(rows: list[dict[str, Any]], names: Iterable[str] = TOTALS) -> dict[str, Any]:
+    """The figures `names` of all `rows` together."""
+    return {name: sum(row[name] for row in rows) for name in names}
+
+
+def usage_series(
+    rows: list[dict[str, Any]], step: str, start: dt.datetime, end: dt.datetime
+) -> list[dict[str, Any]]:
+    """The figures of each `step` long time bucket from `start` to `end`, summed from
+    `usage_rows` of the same step and labelled for the charts. Buckets start at whole minutes,
+    hours or days in UTC, as the database cuts them."""
+    length, _, label_format, *_ = STEPS[step]
+    seconds = int(length.total_seconds())
+    found = {
+        bucket: _sum(group)
+        for bucket, group in _grouped(rows, lambda row: int(row["period"].timestamp())).items()
+    }
+    first, last = (int(moment.timestamp()) // seconds * seconds for moment in (start, end))
+    return _with_shares(
+        [
+            {
+                **found.get(bucket, dict.fromkeys(TOTALS, 0)),
+                "label": date_format(
+                    timezone.localtime(dt.datetime.fromtimestamp(bucket, dt.UTC)), label_format
+                ),
+            }
+            for bucket in range(first, last + 1, seconds)
+        ]
+    )
+
+
+def usage_charts(rows: list[dict[str, Any]], step: str) -> dict[str, Any]:
+    """The tokens and the requests chart, a stacked column per time bucket, and their axis."""
+    groups = [(row["label"], row) for row in rows]
+    tokens, most_tokens = _bars(
+        groups,
+        lambda row: (
+            ("c", gettext("From cache"), row["cached"]),
+            ("n", gettext("New input"), row["new_input"]),
+            ("o", gettext("Output"), row["output"]),
+        ),
+        show_tokens,
+    )
+    requests, most_requests = _bars(
+        groups,
+        lambda row: (
+            ("i", gettext("OK"), row["ok"]),
+            ("r", gettext("Rate-limited"), row["rate_limited"]),
+            ("f", gettext("Failed"), row["failed"]),
+        ),
+        show_requests,
+    )
+    every = math.ceil(len(rows) / AXIS_LABELS) or 1
+    return {
+        "empty": not most_requests,
+        "columns": len(rows),
+        "axis": [
+            {"label": row["label"], "column": index + 1, "span": min(every, len(rows) - index)}
+            for index, row in enumerate(rows)
+            if index % every == 0
+        ],
+        "metrics": [
+            ("tokens", STEPS[step][3], show_tokens(most_tokens), tokens),
+            ("requests", STEPS[step][4], show_requests(most_requests), requests),
+        ],
+    }
+
+
+def model_rows(usage: list[dict[str, Any]], link: Callable[[str], str]) -> list[dict[str, Any]]:
+    """Each model's figures of `usage_rows`, most tokens first, with its type, share of tokens,
+    average response time and log link."""
+    # LiteLLM treats a model without a mode as chat.
+    modes = {
+        m["model_name"]: (m.get("model_info") or {}).get("mode") or "chat"
+        for m in get_router_config().get("model_list", [])
+    }
+    rows = []
+    for model, group in _grouped(usage, lambda row: row["model"]).items():
+        figures = _sum(group, FIGURES)
+        response_ms, responses = figures.pop("response_ms"), figures.pop("responses")
+        average = response_ms / responses if responses else None
+        rows.append({"model": model, **figures, "avg_ms": average})
+    rows = _with_shares(rows)
+    tokens = sum(row["tokens"] for row in rows)
+    for row in rows:
+        row["mode"], row["log_url"] = modes.get(row["model"]), link(row["model"])
+        row["share"] = percent(row["tokens"], tokens) if row["tokens"] else "—"
+    return sorted(rows, key=lambda row: (-row["tokens"], -row["requests"], row["model"]))
 
 
 class UsageDashboardView(BaseAqueductView, TemplateView):
@@ -112,21 +257,11 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
             )
 
         # Only include requests for models configured in the router
-        allowed_models = [m["model_name"] for m in get_router_config().get("model_list", [])]
+        router_models = get_router_config().get("model_list", [])
+        allowed_models = [m["model_name"] for m in router_models]
         reqs = reqs.filter(model__in=allowed_models)
 
-        # Optional token selection: filter to a single token if provided
-        selected_token = self._get_selected_token(selected_org)
-        if selected_token is not None:
-            reqs = reqs.filter(token=selected_token)
-
         # Time frame selection: 1 hour, 1 day, 1 week, 1 month, or custom range
-        span_choices = {
-            "1h": {"delta": timedelta(hours=1), "trunc": TruncMinute("timestamp")},
-            "1d": {"delta": timedelta(days=1), "trunc": TruncHour("timestamp")},
-            "1w": {"delta": timedelta(days=7), "trunc": TruncDay("timestamp")},
-            "1m": {"delta": timedelta(days=30), "trunc": TruncDay("timestamp")},
-        }
         now = timezone.now()
 
         # Parse optional custom date range
@@ -136,73 +271,82 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
             custom_start_str, custom_end_str, now
         )
 
-        selected_span = self.request.GET.get("span", "1d")
+        selected_span = self.request.GET.get("span", "")
         if custom_start and custom_end:
-            selected_span = "custom"
-        elif selected_span not in span_choices:
-            selected_span = "1d"
-
-        if selected_span == "custom" and custom_start and custom_end:
-            start_time = custom_start
-            end_time = custom_end
-            # Determine trunc based on range duration
-            duration = end_time - start_time
-            if duration <= timedelta(hours=2):
-                trunc_fn = TruncMinute("timestamp")
-            elif duration <= timedelta(days=2):
-                trunc_fn = TruncHour("timestamp")
-            else:
-                trunc_fn = TruncDay("timestamp")
-            span_cfg: dict[str, Any] = {"delta": duration, "trunc": trunc_fn}
+            selected_span, start_time, end_time = "custom", custom_start, custom_end
+            length = end_time - start_time
+            step = (
+                "minute"
+                if length <= timedelta(hours=2)
+                else "hour"
+                if length <= timedelta(days=2)
+                else "day"
+            )
         else:
-            span_cfg = span_choices[selected_span]
-            start_time = now - span_cfg["delta"]
-            end_time = now
-
-        # Build time-series data for chart
-        timeseries = self._get_timeseries(reqs, selected_span, start_time, end_time, span_cfg)
+            selected_span = selected_span if selected_span in SPAN_STEPS else "1d"
+            start_time, end_time = now - SPANS[selected_span], now
+            step = SPAN_STEPS[selected_span]
 
         # Filter requests based on selected time span
-        reqs_span = reqs.filter(timestamp__gte=start_time)
+        in_span = Q(timestamp__gte=start_time)
         if selected_span == "custom":
-            reqs_span = reqs_span.filter(timestamp__lt=end_time)
+            in_span &= Q(timestamp__lt=end_time)
+        reqs_span = reqs.filter(in_span)
 
-        # Top entities: orgs global, or tokens per org, or user IDs per token
-        top_items = self._get_top_items(reqs_span, selected_org, selected_token)
+        # The keys to pick from: those of the org the viewer may open that sent requests. Every
+        # request of such a key is in scope, so each key looks for one request of its own in
+        # the (token, timestamp) index, where a join to the requests in scope reads them all.
+        sent = Request.objects.filter(in_span, token=OuterRef("pk"), model__in=allowed_models)
+        keys = (
+            profile.visible_tokens(selected_org).filter(Exists(sent)).order_by("name")
+            if selected_org is not None
+            else Token.objects.none()
+        )
+
+        # Optional token and model selection: filter to a single token or model if provided
+        selected_token = self._get_selected_token(selected_org)
+        if selected_token is not None:
+            reqs_span = reqs_span.filter(token=selected_token)
+        selected_model = self.request.GET.get("model", "")
+        if selected_model not in allowed_models:
+            selected_model = ""
+        if selected_model:
+            reqs_span = reqs_span.filter(model=selected_model)
+
+        # One pass over the requests, per time bucket, model, and what the top table lists:
+        # orgs for all orgs, else keys, or a picked key's user IDs
+        by = (
+            "token__user__profile__org_id"
+            if selected_org is None
+            else "token_id"
+            if selected_token is None
+            else "user_id"
+        )
+        rows = usage_rows(reqs_span, step, by)
+        totals = _with_shares([_sum(rows)])[0]
+        series = usage_series(rows, step, start_time, end_time)
+        limit = 100 if self.request.GET.get("rows") == "all" else TOP_ROWS
+        top_items = _with_shares(self._top_items(rows, selected_org, selected_token)[: limit + 1])
+        openable = set(
+            profile.visible_tokens()
+            .filter(pk__in=[item["token_id"] for item in top_items if "token_id" in item])
+            .values_list("pk", flat=True)
+        )
+
+        # Links into the Requests log under the same filters
+        log_filters = {
+            "span": selected_span if selected_span in SPANS else None,
+            "key": selected_token.pk if selected_token else None,
+            "model": selected_model,
+        }
+
+        def log_url(**params: str) -> str:
+            query = {name: v for name, v in {**log_filters, **params}.items() if v}
+            return f"{reverse('requests')}?{urlencode(query)}"
 
         # Retention warning
         retention_days = getattr(settings, "REQUEST_RETENTION_DAYS", 7)
         retention_warning = (now - start_time).days > retention_days
-
-        # Simple statistics
-        total_requests = reqs_span.count()
-        failed_requests = reqs_span.filter(status_code__gte=400).count()
-
-        per_model = list(reqs_span.values("model").annotate(count=Count("id")).order_by("-count"))
-        present_models = {m["model"] for m in per_model}
-        missing_models = [
-            {"model": m["model_name"], "count": 0}
-            for m in get_router_config()["model_list"]
-            if m["model_name"] not in present_models
-        ]
-        per_model += missing_models
-
-        avg_time_comp = reqs_span.filter(path__icontains="completion").aggregate(
-            avg=Avg("response_time_ms")
-        )["avg"]
-        avg_time_emb = reqs_span.filter(path__icontains="embedding").aggregate(
-            avg=Avg("response_time_ms")
-        )["avg"]
-        tokens_sum = reqs_span.aggregate(
-            input_sum=Sum("input_tokens"),
-            output_sum=Sum("output_tokens"),
-            cached_input_sum=Sum("cached_input_tokens"),
-            reasoning_sum=Sum("reasoning_tokens"),
-        )
-        input_tokens = tokens_sum.get("input_sum") or 0
-        output_tokens = tokens_sum.get("output_sum") or 0
-        cached_input_tokens = tokens_sum.get("cached_input_sum") or 0
-        reasoning_tokens = tokens_sum.get("reasoning_sum") or 0
 
         context.update(
             {
@@ -211,21 +355,38 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
                 "orgs": orgs,
                 "selected_org": selected_org,
                 "selected_token": selected_token,
-                "span_choices": list(span_choices.keys()),
+                "selected_model": selected_model,
+                "keys": keys,
+                "model_names": allowed_models,
+                "spans": [
+                    ("1h", _("1 hour")),
+                    ("1d", _("24 hours")),
+                    ("1w", _("7 days")),
+                    ("1m", _("30 days")),
+                ],
                 "selected_span": selected_span,
-                "timeseries": json.dumps(timeseries),
-                "top_items": top_items,
-                "top_k_choices": [10, 25, 100],
-                "total_requests": total_requests,
-                "failed_requests": failed_requests,
-                "per_model_json": json.dumps(per_model),
-                "avg_time_completion": avg_time_comp or 0,
-                "avg_time_embedding": avg_time_emb or 0,
-                "input_tokens": input_tokens,
-                "cached_input_tokens": cached_input_tokens,
-                "output_tokens": output_tokens,
-                "reasoning_tokens": reasoning_tokens,
-                "total_tokens": input_tokens + output_tokens,
+                "totals": totals,
+                "total_requests": totals["requests"],
+                "kpis": self._kpis(series, totals),
+                "charts": usage_charts(series, step),
+                "statuses": [
+                    {
+                        "label": label,
+                        "codes": codes,
+                        "icon": icon,
+                        "tone": tone,
+                        "count": totals[value],
+                        "share": percent(totals[value], totals["requests"]),
+                        "url": log_url(status=value),
+                    }
+                    for value, label, codes, icon, tone in STATUS_ROWS
+                ],
+                "log_url": log_url(),
+                "per_model": model_rows(rows, lambda model: log_url(model=model)),
+                "top_items": top_items[:limit],
+                "more_items": len(top_items) > limit,
+                "items_busiest": max((item["tokens"] for item in top_items), default=0),
+                "openable": openable,
                 "retention_warning": retention_warning,
                 "retention_days": int(retention_days),
                 "custom_start": custom_start_str,
@@ -245,8 +406,8 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
             try:
                 selected_org = (
                     Org.objects.get(pk=int(sel))
-                    if sel and sel.isdigit() and is_global_admin
-                    else self.profile.org
+                    if sel and _is_id(sel) and is_global_admin
+                    else self.org
                 )
             except Org.DoesNotExist:
                 selected_org = self.org
@@ -294,87 +455,98 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
     def _get_selected_token(self, selected_org: Org | None) -> Token | None:
         """Optional token selection based on the query param and user permissions"""
         token_param = self.request.GET.get("token")
-        selected_token = None
-        if token_param and token_param.isdigit():
-            try:
-                tok = Token.objects.get(pk=int(token_param))
-                # Ensure the token belongs to the selected_org if scoped
-                if selected_org is not None:
-                    tok_org_id = tok.user.profile.org_id if tok.user else None
-                    sa_org_id = tok.service_account.team.org_id if tok.service_account else None
-                    if selected_org.id not in (tok_org_id, sa_org_id):
-                        raise Token.DoesNotExist
-                selected_token = tok
-            except Token.DoesNotExist:
-                selected_token = None
-        return selected_token
+        if not (token_param and _is_id(token_param)):
+            return None
+        # A key the viewer may not see counts as not selected.
+        return self.profile.visible_tokens(selected_org).filter(pk=int(token_param)).first()
 
-    def _get_timeseries(
-        self,
-        reqs: QuerySet[Request],
-        selected_span: str,
-        start_time: dt.datetime,
-        end_time: dt.datetime,
-        span_cfg: dict,
-    ) -> list[tuple[int, int]]:
-        """Get the request count per time bucket of the timeseries."""
-        qs = reqs.filter(timestamp__gte=start_time)
-        if selected_span == "custom":
-            qs = qs.filter(timestamp__lt=end_time)
-        qs = (
-            qs.annotate(period=span_cfg["trunc"])
-            .values("period")
-            .annotate(count=Count("id"))
-            .order_by("period")
-        )
-        period_to_count = {int(item["period"].timestamp() * 1000): item["count"] for item in qs}
-        buckets = get_all_buckets(start_time, end_time, selected_span)
-        return [(b, period_to_count.get(b, 0)) for b in buckets]
-
-    def _get_top_items(
-        self, reqs: QuerySet[Request], selected_org: Org | None, selected_token: Token | None
-    ) -> QuerySet[Request, dict[str, Any]]:
-        """Annotate the `Request` queryset and get the top-level entities as dicts"""
-        if selected_org is None:
-            # Top orgs sorted by request count - only available for global admins.
-            # Note: service account tokens belong to the same org as the token's user.
-            top_items = reqs.annotate(
-                name=F("token__user__profile__org__name"), org_id=F("token__user__profile__org__id")
-            ).values("name", "org_id")
-        elif selected_token is None:
-            # Top tokens for the selected org by request count
-            top_items = reqs.values("token_id").annotate(
-                name=F("token__name"),
-                user_email=F("token__user__email"),
-                service_account_name=F("token__service_account__name"),
+    @staticmethod
+    def _kpis(rows: list[dict[str, Any]], totals: dict[str, Any]) -> list[dict[str, Any]]:
+        """The four stat cards, each with a bar chart of at most `SPARK_BARS` bars."""
+        size = math.ceil(len(rows) / SPARK_BARS) or 1
+        slots = []
+        for start in range(0, len(rows), size):
+            group = rows[start : start + size]
+            first, last = group[0]["label"], group[-1]["label"]
+            between = gettext("%(first)s to %(last)s") % {"first": first, "last": last}
+            figures = {name: sum(row[name] for row in group) for name in TOTALS}
+            figures["failed_share"] = (
+                100 * figures["failed"] / figures["requests"] if figures["requests"] else 0
             )
-        else:
-            # Top user IDs for the selected token by request count
-            top_items = reqs.annotate(name=F("token__name")).values("name", "user_id")
+            slots.append((first if first == last else between, figures))
 
-        # Add annotations and ordering common to all cases; limit the result to 100 items
-        user_is_org_admin = self.profile.is_org_admin(selected_org)
-        teams = self.get_teams_for_user()
-        top_items = top_items.annotate(
-            count=Count("id"),
-            user_is_token_owner=ExpressionWrapper(
-                Value(user_is_org_admin)  # admin and org-admin users
-                | Q(token__user=self.profile.user)  # tokens belonging to the user
-                | Q(token__service_account__team__in=teams),  # tokens for user's teams
-                output_field=BooleanField(),
+        def card(
+            label: str, value: str, note: str, field: str, show: Callable[[float], str]
+        ) -> dict[str, Any]:
+            bars = spark([(heading, figures[field]) for heading, figures in slots], show)
+            return {"label": label, "value": value, "note": note, "spark": bars}
+
+        share = percent(totals["cached"], totals["input"])
+        return [
+            card(gettext("Requests"), intcomma(totals["requests"]), "", "requests", show_requests),
+            card(
+                gettext("Input tokens"),
+                compact(totals["input"]),
+                gettext("%(share)s from cache") % {"share": share} if totals["input"] else "",
+                "input",
+                show_tokens,
             ),
-            input_sum=Sum("input_tokens", default=0),
-            cached_input_sum=Sum("cached_input_tokens", default=0),
-            output_sum=Sum("output_tokens", default=0),
-            reasoning_sum=Sum("reasoning_tokens", default=0),
-            total_sum=Sum(F("input_tokens") + F("output_tokens")),
-            cached_input_percent=ExpressionWrapper(
-                Value(100.0) * F("cached_input_sum") / NullIf(F("input_sum"), Value(0)),
-                output_field=FloatField(),
+            card(
+                gettext("Output tokens"),
+                compact(totals["output"]),
+                gettext("%(count)s reasoning") % {"count": compact(totals["reasoning"])}
+                if totals["reasoning"]
+                else "",
+                "output",
+                show_tokens,
             ),
-            reasoning_percent=ExpressionWrapper(
-                Value(100.0) * F("reasoning_sum") / NullIf(F("output_sum"), Value(0)),
-                output_field=FloatField(),
+            card(
+                gettext("Failed"),
+                percent(totals["failed"], totals["requests"]),
+                ngettext("%(count)s rate-limited", "%(count)s rate-limited", totals["rate_limited"])
+                % {"count": intcomma(totals["rate_limited"])},
+                "failed_share",
+                lambda v: gettext("%(share)s failed") % {"share": f"{round(v)}%"},
             ),
-        )
-        return top_items.order_by("-count")[:100]
+        ]
+
+    @staticmethod
+    def _top_items(
+        rows: list[dict[str, Any]], selected_org: Org | None, selected_token: Token | None
+    ) -> list[dict[str, Any]]:
+        """The figures of each `item` of `usage_rows`, most tokens first, with its names."""
+        items = _grouped(rows, lambda row: row["item"])
+        if selected_org is None:
+            # Top orgs, for global admins. A service account key counts for its user's org.
+            names = dict(Org.objects.filter(pk__in=items).values_list("pk", "name"))
+            labels = {org_id: {"name": names.get(org_id), "org_id": org_id} for org_id in items}
+        elif selected_token is None:
+            # Top keys of the selected org
+            labels = {
+                key["token_id"]: key
+                for key in Token.objects.filter(pk__in=items).values(
+                    "name",
+                    token_id=F("id"),
+                    owner_id=F("user_id"),
+                    user_email=F("user__email"),
+                    service_account_name=F("service_account__name"),
+                    team_name=F("service_account__team__name"),
+                )
+            }
+        else:
+            # Top user IDs of the selected key
+            labels = {
+                user_id: {"name": selected_token.name, "user_id": user_id} for user_id in items
+            }
+        top = []
+        for item, group in items.items():
+            figures = _sum(group)
+            top.append(
+                # A key deleted since the pass has no labels.
+                {
+                    **labels.get(item, {}),
+                    **figures,
+                    "total_sum": figures["input"] + figures["output"],
+                }
+            )
+        return sorted(top, key=lambda row: (-row["total_sum"], -row["requests"]))

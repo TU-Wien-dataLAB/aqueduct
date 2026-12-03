@@ -18,6 +18,7 @@ from typing import Any
 
 from celery.schedules import crontab
 from django.core.exceptions import ImproperlyConfigured
+from django.urls import reverse_lazy
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -83,6 +84,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "management.middleware.HealthCheckMiddleware",
+    "management.middleware.MetricsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
@@ -117,7 +119,7 @@ OIDC_OP_AUTHORIZATION_ENDPOINT = os.environ.get("OIDC_OP_AUTHORIZATION_ENDPOINT"
 OIDC_OP_TOKEN_ENDPOINT = os.environ.get("OIDC_OP_TOKEN_ENDPOINT")
 OIDC_OP_USER_ENDPOINT = os.environ.get("OIDC_OP_USER_ENDPOINT")
 
-LOGIN_REDIRECT_URL = "/"  # Where to redirect after successful login
+LOGIN_REDIRECT_URL = reverse_lazy("tokens")  # Where to redirect after successful login
 LOGOUT_REDIRECT_URL = "/login/"  # Where to redirect after successful logout
 LOGIN_URL = "/login/"  # Where to redirect if user is not logged in
 
@@ -167,9 +169,24 @@ ADMIN_SUPERUSER_EMAILS = [
 EXTRA_NAV_LINKS = {
     "Bug Report": "https://github.com/TU-Wien-dataLAB/aqueduct/issues/new?template=bug_report.md",
     "Documentation": "https://tu-wien-datalab.github.io/aqueduct/",
+    "GitHub repository": "https://github.com/TU-Wien-dataLAB/aqueduct",
     # 'API Status': '/status/',  # Example internal path
     # 'About Us': 'about_page',  # Example named URL (assuming you have url(..., name='about_page'))
 }
+
+# A directory of theme files (<id>.css) that Settings offers beside light and dark. See management/themes.py.
+THEMES_DIR = os.getenv("THEMES_DIR") or None
+# The built-in themes (management/builtin_themes/) Settings offers beside light and dark, in order:
+# the Nth light theme sits beside the Nth dark one. Set to an empty string to offer none.
+BUILTIN_LIGHT_THEMES = [
+    t.strip() for t in os.getenv("BUILTIN_LIGHT_THEMES", "wireframe,nord,cupcake,riso,high-contrast-light").split(",") if t.strip()
+]
+BUILTIN_DARK_THEMES = [
+    t.strip() for t in os.getenv("BUILTIN_DARK_THEMES", "black,night,synthwave,phosphor,high-contrast-dark").split(",") if t.strip()
+]
+# The theme of each scheme for people who have not picked one: an offered theme's id, or light or dark.
+DEFAULT_LIGHT_THEME = os.getenv("DEFAULT_LIGHT_THEME") or "light"
+DEFAULT_DARK_THEME = os.getenv("DEFAULT_DARK_THEME") or "dark"
 
 RELAY_REQUEST_TIMEOUT = 60
 
@@ -205,6 +222,9 @@ AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED = (
 AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT = int(
     os.getenv("AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT", "10")
 )
+
+# Bearer token Prometheus sends to scrape `/metrics`. Unset or empty disables the endpoint.
+AQUEDUCT_METRICS_TOKEN = os.getenv("AQUEDUCT_METRICS_TOKEN", "")
 
 # External Files/Batches API endpoint (required)
 AQUEDUCT_FILES_API_URL = os.environ.get("AQUEDUCT_FILES_API_URL")
@@ -315,12 +335,22 @@ if SILKY_ENABLED:
     # only superusers should have access to the /silk/ UI
     SILKY_AUTHENTICATION = True
     SILKY_AUTHORISATION = True
+    SILKY_PERMISSIONS = lambda user: user.is_active and user.is_superuser
     # use meta profiling to measure performance overhead
     SILKY_META = True
     # do not log request body (regardless of size)
     SILKY_LOG_REQUEST_BODY = False
     SILKY_MAX_REQUEST_BODY_SIZE = 0
     SILKY_MAX_RESPONSE_BODY_SIZE = 0
+    # keep probes and scrapes out of the profiling tables (Silk matches paths exactly)
+    SILKY_IGNORE_PATHS = [
+        "/health",
+        "/health/",
+        "/health/ready",
+        "/health/ready/",
+        "/metrics",
+        "/metrics/",
+    ]
 
     CELERY_BEAT_SCHEDULE["delete-silk-logs"] = {
         "task": "aqueduct.celery.delete_silk_models",
@@ -369,7 +399,8 @@ elif DATABASE_ENGINE == "django.db.backends.postgresql":
     # for details. The times are in seconds.
     POSTGRESQL_POOL_MIN_SIZE = int(os.getenv("POSTGRESQL_POOL_MIN_SIZE", 4))
     POSTGRESQL_POOL_MAX_SIZE = int(os.getenv("POSTGRESQL_POOL_MAX_SIZE", 20))
-    POSTGRESQL_POOL_TIMEOUT = int(os.getenv("POSTGRESQL_POOL_TIMEOUT", 30))
+    # Keep the pool wait well below daphne's --application-close-timeout (see #246).
+    POSTGRESQL_POOL_TIMEOUT = int(os.getenv("POSTGRESQL_POOL_TIMEOUT", 5))
     POSTGRESQL_POOL_MAX_WAITING = int(os.getenv("POSTGRESQL_POOL_MAX_WAITING", 0))
     POSTGRESQL_POOL_MAX_IDLE = int(os.getenv("POSTGRESQL_POOL_MAX_IDLE", 10 * 60))
     POSTGRESQL_POOL_NUM_WORKERS = int(os.getenv("POSTGRESQL_POOL_NUM_WORKERS", 3))
@@ -394,6 +425,9 @@ elif DATABASE_ENGINE == "django.db.backends.postgresql":
     )
 else:
     raise ImproperlyConfigured(f"Unsupported database engine: {DATABASE_ENGINE}")
+
+# Seconds `/health/ready` waits for a database connection before reporting 503.
+HEALTH_DB_TIMEOUT = float(os.getenv("HEALTH_DB_TIMEOUT", "2"))
 
 CACHES = {
     "default": {
@@ -425,6 +459,8 @@ STORAGES = {
     # ...
     "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"}
 }
+if TESTING:
+    STORAGES["staticfiles"] = {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.2/howto/static-files/

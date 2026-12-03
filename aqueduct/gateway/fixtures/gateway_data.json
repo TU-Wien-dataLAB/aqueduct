@@ -220,8 +220,8 @@
     "pk": 2,
     "fields": {
       "kind": "model",
-      "config_id": "gpt-6-luna",
-      "name": "gpt-6-luna",
+      "config_id": "LiquidAI/d1-3B",
+      "name": "LiquidAI/d1-3B",
       "approved": true,
       "in_config": true,
       "default_effect": "allow"

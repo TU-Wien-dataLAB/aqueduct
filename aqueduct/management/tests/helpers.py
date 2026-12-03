@@ -1,4 +1,82 @@
-from management.models import Snippet, SnippetType
+from io import StringIO
+
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.test import TestCase, override_settings
+
+from gateway.tests.utils.base import ROUTER_CONFIG_PATH
+from management.models import (
+    Org,
+    Resource,
+    ServiceAccount,
+    Snippet,
+    SnippetType,
+    Team,
+    TeamMembership,
+    Token,
+    UserGroup,
+    UserProfile,
+)
+
+User = get_user_model()
+
+
+def make_user(name: str, org: Org, group: UserGroup = UserGroup.USER):
+    user = User.objects.create_user(username=name, email=f"{name}@example.com")
+    UserProfile.objects.create(user=user, org=org).group = group
+    return user
+
+
+def make_token(user, name: str, **kwargs) -> Token:
+    token = Token(name=name, user=user, **kwargs)
+    token._set_new_key()
+    token.save()
+    return token
+
+
+def approve_configured_resources() -> None:
+    """Sync the connection files' models and MCP servers and approve them all."""
+    call_command("sync_resources", stdout=StringIO(), stderr=StringIO())
+    Resource.objects.update(approved=True)
+
+
+def join(user, team: Team, is_admin: bool = False) -> None:
+    TeamMembership.objects.create(user_profile=user.profile, team=team, is_admin=is_admin)
+
+
+@override_settings(LITELLM_ROUTER_CONFIG_FILE_PATH=ROUTER_CONFIG_PATH)
+class RoleWorld(TestCase):
+    """lab-org has the teams NLP Lab and Robotics, other-org the team Foreign. One user per
+    role, a personal key for solo, member and foreigner, and NLP Lab's service account
+    pipeline with a key."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.org = Org.objects.create(name="lab-org")
+        cls.other_org = Org.objects.create(name="other-org")
+        cls.team = Team.objects.create(name="NLP Lab", org=cls.org, description="Language tech")
+        cls.side_team = Team.objects.create(name="Robotics", org=cls.org)
+        cls.foreign_team = Team.objects.create(name="Foreign", org=cls.other_org)
+
+        cls.admin = make_user("admin", cls.org, UserGroup.ADMIN)
+        cls.org_admin = make_user("org-admin", cls.org, UserGroup.ORG_ADMIN)
+        cls.team_admin = make_user("team-admin", cls.org)
+        cls.member = make_user("member", cls.org)
+        cls.solo = make_user("solo", cls.org)
+        cls.other_org_admin = make_user("other-org-admin", cls.other_org, UserGroup.ORG_ADMIN)
+        cls.foreigner = make_user("foreigner", cls.other_org)
+        join(cls.team_admin, cls.team, is_admin=True)
+        join(cls.member, cls.team)
+
+        cls.solo_key = make_token(cls.solo, "solo-laptop")
+        cls.member_key = make_token(cls.member, "member-laptop")
+        cls.pipeline = ServiceAccount.objects.create(name="pipeline", team=cls.team)
+        cls.pipeline_key = make_token(cls.team_admin, "pipeline", service_account=cls.pipeline)
+        cls.foreign_key = make_token(cls.foreigner, "foreign-laptop")
+
+    def as_user(self, user):
+        self.client.force_login(user)
+        return self.client
 
 
 def seed_active_config(code: str, name: str = "test-config") -> Snippet:

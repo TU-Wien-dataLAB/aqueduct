@@ -3,7 +3,7 @@
 
 {% block title %}{% translate "Models" %} · {{ block.super }}{% endblock %}
 {% block heading %}{% translate "Models" %}{% endblock %}
-{% block subheading %}<p class="muted">{% translate "AI models available through the Aqueduct gateway." %}</p>{% endblock %}
+{% block subheading %}<p class="muted">{% translate "AI models available to you through the Aqueduct gateway." %}</p>{% endblock %}
 {% block body %}
 {% if selected %}
 <div class="flex flex-wrap items-center gap-3">
@@ -151,7 +151,7 @@
 <section class="card max-w-2xl bg-base-200">
     <div class="card-body">
         <h2 class="card-title">{% translate "No models available" %}</h2>
-        <p class="muted">{% translate "No models are currently configured. Please check your router configuration file." %}</p>
+        <p class="muted">{% translate "No model is available to you. An admin approves each model and decides who may use it." %}</p>
     </div>
 </section>
 {% endif %}

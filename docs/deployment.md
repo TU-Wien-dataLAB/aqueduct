@@ -46,18 +46,22 @@ reactivated by reconciliation.
 
 On the management UI's Settings page, each person picks a light theme, a dark theme, and
 whether to follow the device or stay light or dark; the sun and moon button switches between
-the two picks. Beside Light and Dark, it offers Wireframe, Nord, Cupcake and Riso as light themes
-and Black, Night, Synthwave and Phosphor as dark ones, each in the same place as its light
-counterpart, from `management/builtin_themes/`: daisyUI's themes, with
+the two picks. Beside Light and Dark, it offers Wireframe, Nord, Cupcake, Riso and High contrast light as
+light themes and Black, Night, Synthwave, Phosphor and High contrast dark as dark ones, each in the same place
+as its light counterpart, from `management/builtin_themes/`: daisyUI's themes, with
 a calmer primary color in Cupcake, Night and Nord, and calmer colors overall in Synthwave; Riso, a risograph
-print, and Phosphor, a green-phosphor terminal, are Aqueduct's own. To offer more, set
+print, Phosphor, a green-phosphor terminal, and the two high contrast themes are Aqueduct's own. To offer more, set
 `THEMES_DIR` to a directory of CSS files; in Helm, set `themes` to a map of file name to
 CSS instead. A file named like a built-in theme replaces it. The app reads the files once, so restart it after changing them; Helm
 restarts the web pods when `themes` changes.
 
+When a device asks for more contrast (`prefers-contrast: more`, such as macOS's Increase contrast), the page
+shows `high-contrast-light` or `high-contrast-dark` in place of the theme picked for that scheme, as long as
+that theme is offered. A file of your own named like one of them replaces it here too.
+
 `BUILTIN_LIGHT_THEMES` and `BUILTIN_DARK_THEMES` name the built-in themes Settings offers,
 comma-separated and in order: the Nth light theme sits beside the Nth dark one. Unset, they
-offer all eight in the order above; set to an empty string, none. Light and Dark are always
+offer all ten in the order above; set to an empty string, none. Light and Dark are always
 offered, and your own themes follow the built-in ones in file name order. In Helm, set
 `builtinLightThemes` and `builtinDarkThemes` to lists.
 

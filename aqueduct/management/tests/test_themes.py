@@ -19,10 +19,12 @@ BUILT_IN = [
     ("nord", "light"),
     ("cupcake", "light"),
     ("riso", "light"),
+    ("high-contrast-light", "light"),
     ("black", "dark"),
     ("night", "dark"),
     ("synthwave", "dark"),
     ("phosphor", "dark"),
+    ("high-contrast-dark", "dark"),
 ]
 
 
@@ -83,7 +85,13 @@ class ThemesDirTest(RoleWorld):
         with self.assertNoLogs("aqueduct", "ERROR"):
             themes = custom_themes()
         self.assertEqual([(theme.id, theme.scheme) for theme in themes], BUILT_IN)
-        self.assertEqual(themes[4].label, "Black")
+        self.assertEqual(themes[5].label, "Black")
+        self.assertEqual(themes[4].label, "High contrast light")
+
+    def test_settings_explains_when_the_device_asks_for_more_contrast(self):
+        page = self.as_user(self.solo).get(reverse("settings"))
+        self.assertContains(page, 'class="muted text-xs only-contrast-theme"')
+        self.assertContains(page, "Your device asks for more contrast")
 
     def test_the_built_in_lists_pick_and_order_the_built_in_themes(self):
         with override_settings(BUILTIN_LIGHT_THEMES=["riso", "nord"], BUILTIN_DARK_THEMES=[]):

@@ -147,6 +147,8 @@ body::after { content: ""; position: var(--aq-texture-position); inset: 0; z-ind
 .aq-band .btn-ghost:hover { background: color-mix(in oklab, var(--aq-band-content) 12%, transparent); border-color: transparent; }
 
 html[data-scheme="light"] .only-dark, html[data-scheme="dark"] .only-light { display: none !important; }
+/* Shown while the device's contrast setting replaces the picked theme (aqueduct.js). */
+html:not([data-contrast-theme]) .only-contrast-theme { display: none !important; }
 
 .menu { --menu-active-bg: color-mix(in oklab, var(--aq-link) 12%, transparent); --menu-active-fg: var(--aq-link); }
 .menu :where(li) > a.menu-active { font-weight: 600; }

@@ -6,6 +6,7 @@
   const defaults = document.currentScript?.dataset ?? {};
   const storageKeys = { mode: 'selectedTheme', 'light-theme': 'lightTheme', 'dark-theme': 'darkTheme' };
   const prefersDark = matchMedia('(prefers-color-scheme: dark)');
+  const prefersContrast = matchMedia('(prefers-contrast: more)');
 
   function stored(name) {
     try { return localStorage.getItem(storageKeys[name]); } catch { return null; }
@@ -22,6 +23,12 @@
     const offered = id === scheme || (id && document.querySelector(`style[data-theme-id="${CSS.escape(id)}"]`)?.dataset.scheme === scheme);
     return offered ? id : defaults[`${scheme}Theme`] || scheme;
   }
+  // A device that asks for more contrast gets the scheme's high contrast theme, if offered, in place of the picked one.
+  function contrastTheme(scheme) {
+    const id = `high-contrast-${scheme}`;
+    const offered = document.querySelector(`style[data-theme-id="${id}"]`)?.dataset.scheme === scheme;
+    return prefersContrast.matches && offered ? id : null;
+  }
   function markThemeChoices() {
     const choices = { mode: themeMode(), 'light-theme': schemeTheme('light'), 'dark-theme': schemeTheme('dark') };
     document.querySelectorAll('input[data-appearance]').forEach((input) => { input.checked = input.value === choices[input.name]; });
@@ -29,12 +36,15 @@
   function applyTheme() {
     const mode = themeMode();
     const scheme = mode === 'system' ? (prefersDark.matches ? 'dark' : 'light') : mode;
-    root.dataset.theme = schemeTheme(scheme);
+    const contrast = contrastTheme(scheme);
+    root.dataset.theme = contrast ?? schemeTheme(scheme);
     root.dataset.scheme = scheme;
+    root.toggleAttribute('data-contrast-theme', Boolean(contrast));
     markThemeChoices();
   }
   applyTheme();
   prefersDark.addEventListener('change', () => { if (themeMode() === 'system') applyTheme(); });
+  prefersContrast.addEventListener('change', applyTheme);
 
   // The sun and moon button switches to the theme picked for the other scheme.
   function toggleTheme() {

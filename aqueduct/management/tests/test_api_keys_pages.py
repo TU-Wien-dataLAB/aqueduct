@@ -191,7 +191,9 @@ class KeyPageTest(RoleWorld):
 
     def test_shows_requests_per_day_and_per_model_of_this_key_only(self):
         for model, tokens in (("gpt-4.1-nano", 10), ("gpt-4.1-nano", 5), ("whisper-1", 1)):
-            Request.objects.create(token=self.pipeline_key, model=model, input_tokens=tokens)
+            Request.objects.create(
+                token=self.pipeline_key, model=model, status_code=200, input_tokens=tokens
+            )
         Request.objects.create(token=self.member_key, model="dall-e-2")
         Request.objects.create(
             token=self.pipeline_key, model="dall-e-2", timestamp=timezone.now() - timedelta(days=9)

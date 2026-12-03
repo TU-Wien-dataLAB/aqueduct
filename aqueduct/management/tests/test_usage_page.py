@@ -211,6 +211,21 @@ class UsagePageTest(RoleWorld):
         self.assertEqual(custom.context["selected_span"], "custom")
         self.assertContains(custom, current)
 
+    def test_requests_without_a_status_count_only_in_the_total(self):
+        """A request has no status while it runs, or when its worker died before the end."""
+        for status in (200, 429, 500, None):
+            Request.objects.create(token=self.solo_key, model="gpt-4.1-nano", status_code=status)
+        context = self.page(self.solo).context
+        statuses = {row["label"]: row["count"] for row in context["statuses"]}
+        (bars,) = [bars for name, *_, bars in context["charts"]["metrics"] if name == "requests"]
+        charted = {}
+        for bar in bars:
+            for _, label, count in bar["parts"]:
+                charted[label] = charted.get(label, 0) + int(count)
+        self.assertEqual(context["total_requests"], 4)
+        self.assertEqual((charted["OK"], statuses["OK"]), (1, 1))
+        self.assertEqual((charted["Rate-limited"], charted["Failed"]), (1, 1))
+
     def test_status_rows_link_to_the_request_log_under_the_same_filters(self):
         Request.objects.create(token=self.solo_key, model="gpt-4.1-nano", status_code=503)
         page = self.page(self.solo, span="1w", model="gpt-4.1-nano")

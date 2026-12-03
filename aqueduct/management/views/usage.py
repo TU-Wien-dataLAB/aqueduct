@@ -172,7 +172,7 @@ def usage_charts(rows: list[dict[str, Any]], step: str) -> dict[str, Any]:
     requests, most_requests = _bars(
         groups,
         lambda row: (
-            ("i", gettext("OK"), row["requests"] - row["failed"] - row["rate_limited"]),
+            ("i", gettext("OK"), row["ok"]),
             ("r", gettext("Rate-limited"), row["rate_limited"]),
             ("f", gettext("Failed"), row["failed"]),
         ),

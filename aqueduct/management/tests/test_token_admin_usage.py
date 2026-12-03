@@ -15,7 +15,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from gateway.rate_limiting import check_and_reserve
-from management.models import LimitSet, UserProfile
+from management.models import LimitSet, Token, UserProfile
 
 User = get_user_model()
 
@@ -75,6 +75,27 @@ class TokenAdminUsageColumnsTest(TestCase):
         # Daily: 6/14400 ~ 0%, with the raw counts in the tooltip.
         self.assertContains(resp, 'title="6 / 14400 requests"')
         self.assertContains(resp, ">0%</span>")
+
+    def test_changelist_uses_the_keys_own_limits(self):
+        """A limit set on the key itself wins over its owner's, as in ``get_limits()``.
+
+        The profile allows 10 requests/minute but Token 1 itself allows 20, so the
+        derived hourly cap is 1200, not 600.
+        """
+        self._set_per_minute_limit(UserProfile.objects.get(pk=1), 10)
+        token = Token.objects.get(pk=1)
+        token.requests_per_minute = 20
+        token.save(update_fields=["requests_per_minute"])
+        for _ in range(6):
+            allowed, _ = check_and_reserve(token.get_limits(), token_id=1, model=None)
+            self.assertTrue(allowed)
+
+        self.client.force_login(self.admin)
+        resp = self.client.get(reverse("admin:management_token_changelist"))
+
+        self.assertContains(resp, 'title="6 / 1200 requests"')
+        self.assertContains(resp, 'title="6 / 28800 requests"')
+        self.assertNotContains(resp, 'title="6 / 600 requests"')
 
     def test_changelist_shows_em_dash_when_no_request_limit(self):
         """A token whose resolved limit has no per-minute cap renders "—"."""

@@ -54,6 +54,7 @@
                     <input type="radio" name="mode" value="dark" class="btn btn-sm join-item" aria-label="{% translate 'Dark' %}" data-appearance>
                 </div>
                 <p class="muted text-xs">{% translate "System follows your device. The sun and moon button switches between your light and dark theme." %}</p>
+                <p class="muted text-xs only-contrast-theme">{% translate "Your device asks for more contrast, so Aqueduct shows a high contrast theme in place of the one you picked." %}</p>
             </fieldset>
             {% translate "Light theme" as legend %}{% translate "Light" as label %}
             {% include "management/_theme_scheme.html" with scheme="light" %}

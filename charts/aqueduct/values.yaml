@@ -223,8 +223,8 @@ themes: { }
 
 # The built-in themes Settings offers beside light and dark, in order: the Nth light theme sits
 # beside the Nth dark one. null offers all of them, [] none.
-builtinLightThemes: null  # e.g. [wireframe, nord, cupcake, riso]
-builtinDarkThemes: null  # e.g. [black, night, synthwave, phosphor]
+builtinLightThemes: null  # e.g. [wireframe, nord, cupcake, riso, high-contrast-light]
+builtinDarkThemes: null  # e.g. [black, night, synthwave, phosphor, high-contrast-dark]
 
 # The theme of each scheme for people who have not picked one; empty means light or dark.
 defaultLightTheme: ""

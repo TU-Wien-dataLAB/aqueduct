@@ -292,8 +292,26 @@ resources are hidden from model and MCP server lists, and direct API requests
 for them return 404. Changes apply to the next request; running requests
 continue.
 
-The **Rules** column summarizes each resource's rules, for example
-`* deny; allow org E060; deny user someone@example.com`.
+### Editing rules
+
+Rules can be edited from either side; both pages show the same rules:
+
+- **On a model or MCP server:** the **Rules** table lists its rules in the order
+  they are checked, token rules first, and ends with **Everyone (\*)**. To add a
+  rule, click **Add another rule**, choose what it **Applies to** (token, user,
+  team or org), pick that token, user, team or org, and choose **Allow** or
+  **Deny**.
+- **On an org, team, user or token:** the **Model access rules** and **MCP
+  server access rules** tables list the rules for it. To add one, pick the model
+  or MCP server in its table and choose **Allow** or **Deny**. The lists mark
+  models and MCP servers that are awaiting approval or missing from the
+  connection files. The tables appear once the org, team, user or token is saved.
+
+Each org, team, user or token has at most one rule per resource.
+
+The **Rules** column of the **Models** and **MCP servers** lists summarizes each
+resource's rules in the order they are checked, for example
+`deny user someone@example.com; allow org E060; * deny`.
 
 ### Checking a token's access
 

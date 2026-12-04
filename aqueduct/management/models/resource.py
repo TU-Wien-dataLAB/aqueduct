@@ -127,6 +127,7 @@ class AccessRule(models.Model):
                     fields=["resource", field],
                     condition=Q(**{f"{field}__isnull": False}),
                     name=f"unique_access_rule_per_{field}",
+                    violation_error_message=f"This {field} already has a rule for this resource.",
                 )
                 for field in SUBJECT_FIELDS
             ),

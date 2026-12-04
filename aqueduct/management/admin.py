@@ -8,10 +8,11 @@ from typing import Any, ClassVar
 
 from django import forms
 from django.contrib import admin, messages
+from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
-from django.db.models import Q, QuerySet
+from django.db.models import Case, Q, QuerySet, When
 from django.http import HttpResponse
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
@@ -293,9 +294,193 @@ class HasLimitSetFilter(admin.SimpleListFilter):
         return queryset
 
 
+RULE_ORDER = ("token", "user", "team", "org")
+"""Rule subjects in the order access checks reach them: a token reaches its user's or its
+team's rules, never both."""
+
+SUBJECT_TYPE_LABELS = {
+    "token": "Token",
+    "user": "User",
+    "team": "Team (service-account tokens only)",
+    "org": "Org",
+}
+
+
+def _rule_order() -> Case:
+    return Case(
+        *(When(**{f"{field}__isnull": False}, then=i) for i, field in enumerate(RULE_ORDER)),
+        default=len(RULE_ORDER),
+    )
+
+
+class AccessRuleForm(forms.ModelForm):
+    """A rule names its subject with a type and one picker; JS shows the picker of that type,
+    and the other pickers' values are ignored."""
+
+    subject_type = forms.ChoiceField(
+        label="Applies to", choices=[("", "---------"), *SUBJECT_TYPE_LABELS.items()]
+    )
+
+    class Meta:
+        model = AccessRule
+        fields = ("subject_type", "org", "team", "user", "token", "effect")
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.initial["subject_type"] = self.instance.subject_field
+
+    def clean(self) -> dict[str, Any]:
+        cleaned = super().clean()
+        if subject_type := cleaned.get("subject_type"):
+            if cleaned.get(subject_type) is None:
+                label = SUBJECT_TYPE_LABELS[subject_type].split(" (")[0].lower()
+                self.add_error(subject_type, f"Choose the {label} this rule applies to.")
+            for field in SUBJECT_FIELDS:
+                if field != subject_type:
+                    cleaned[field] = None
+        return cleaned
+
+
+class AccessRuleFormSet(forms.BaseInlineFormSet):
+    def clean(self) -> None:
+        super().clean()
+        subjects = set()
+        for form in self.forms:
+            if not hasattr(form, "cleaned_data") or form.cleaned_data.get("DELETE"):
+                continue
+            for field in SUBJECT_FIELDS:
+                if (subject := form.cleaned_data.get(field)) is not None:
+                    # A form with errors may already report a saved rule for this subject.
+                    if (field, subject.pk) in subjects and not form.errors:
+                        form.add_error(field, f"This {field} already has a rule above.")
+                    subjects.add((field, subject.pk))
+
+
+class AccessRuleInline(admin.TabularInline):
+    """A resource's rules in the order they are checked, ending with the * rule."""
+
+    model = AccessRule
+    form = AccessRuleForm
+    formset = AccessRuleFormSet
+    extra = 0
+    autocomplete_fields = ("org", "team", "user", "token")
+    template = "admin/management/resource/rules_inline.html"
+    verbose_name = "rule"
+    verbose_name_plural = "Rules"
+
+    class Media:
+        js = ("js/admin_access_rules.js",)
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs) -> forms.Field | None:
+        field = super().formfield_for_dbfield(db_field, request, **kwargs)
+        # The edit/add/view icons beside each picker open other admin pages; leave them out.
+        if field is not None and isinstance(field.widget, RelatedFieldWidgetWrapper):
+            field.widget.can_add_related = False
+            field.widget.can_change_related = False
+            field.widget.can_view_related = False
+        return field
+
+    def get_queryset(self, request) -> QuerySet:
+        return (
+            super()
+            .get_queryset(request)
+            .select_related(*SUBJECT_LABEL_RELATIONS)
+            .order_by(_rule_order(), "token__name", "user__email", "team__name", "org__name")
+        )
+
+
+class ResourceChoiceField(forms.ModelChoiceField):
+    def label_from_instance(self, obj: Resource) -> str:
+        if not obj.in_config:
+            return f"{obj.name} (missing from connection files)"
+        if not obj.approved:
+            return f"{obj.name} (awaiting approval)"
+        return obj.name
+
+
+class SubjectAccessRuleFormSet(forms.BaseInlineFormSet):
+    def clean(self) -> None:
+        super().clean()
+        resources = set()
+        for form in self.forms:
+            if not hasattr(form, "cleaned_data") or form.cleaned_data.get("DELETE"):
+                continue
+            if (resource := form.cleaned_data.get("resource")) is not None:
+                if resource.pk in resources and not form.errors:
+                    form.add_error("resource", "This resource already has a rule above.")
+                resources.add(resource.pk)
+
+
+class SubjectAccessRuleInline(admin.TabularInline):
+    """The rules naming one org, team, user or token for one kind of resource."""
+
+    model = AccessRule
+    formset = SubjectAccessRuleFormSet
+    fields = ("resource", "effect")
+    extra = 0
+    classes = ("aq-subject-rules",)
+    kind: ResourceKind
+
+    class Media:
+        js = ("js/admin_access_rules.js",)
+
+    def get_queryset(self, request) -> QuerySet:
+        return (
+            super()
+            .get_queryset(request)
+            .filter(resource__kind=self.kind)
+            .select_related("resource")
+            .order_by("resource__name")
+        )
+
+    def get_formset(self, request, obj=None, **kwargs) -> type[forms.BaseInlineFormSet]:
+        formset = super().get_formset(request, obj, **kwargs)
+        # Both kinds' tables edit the same rules, so each needs its own form prefix.
+        prefix = f"{self.kind}_access_rules"
+        return type(
+            formset.__name__, (formset,), {"get_default_prefix": classmethod(lambda cls: prefix)}
+        )
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs) -> forms.Field | None:
+        if db_field.name == "resource":
+            kwargs["form_class"] = ResourceChoiceField
+            kwargs["queryset"] = Resource.objects.filter(kind=self.kind).order_by("name")
+            kwargs["label"] = self.kind.label
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+
+def subject_rule_inlines(subject: str, note: str = "") -> list[type[SubjectAccessRuleInline]]:
+    """A model rules table and an MCP server rules table for one subject type."""
+    return [
+        type(
+            f"{subject.capitalize()}{kind.name.title().replace('_', '')}AccessRuleInline",
+            (SubjectAccessRuleInline,),
+            {
+                "fk_name": subject,
+                "kind": kind,
+                "verbose_name": f"{kind.label} rule",
+                "verbose_name_plural": f"{kind.label} access rules{note}",
+            },
+        )
+        for kind in ResourceKind
+    ]
+
+
+class AccessRuleInlinesMixin:
+    """Adds the rules tables on change pages: a rule needs its subject saved first."""
+
+    access_rule_inlines: ClassVar[list[type[SubjectAccessRuleInline]]]
+
+    def get_inlines(self, request, obj) -> list:
+        inlines = list(super().get_inlines(request, obj))  # type: ignore[misc]
+        return [*inlines, *self.access_rule_inlines] if obj is not None else inlines
+
+
 # Define a new User admin
-class UserAdmin(BaseUserAdmin):
+class UserAdmin(AccessRuleInlinesMixin, BaseUserAdmin):
     inlines: ClassVar[tuple] = (ProfileInline,)
+    access_rule_inlines = subject_rule_inlines("user", " (personal tokens and the website)")
     list_display: ClassVar[tuple] = (
         "email",
         "is_staff",
@@ -363,7 +548,8 @@ class TeamAdminForm(forms.ModelForm):
 
 # Customize Team Admin
 @admin.register(Team)
-class TeamAdmin(admin.ModelAdmin):
+class TeamAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
+    access_rule_inlines = subject_rule_inlines("team", " (service-account tokens only)")
     list_display: ClassVar[tuple] = (
         "name",
         "org_link",
@@ -461,9 +647,11 @@ class TeamAdmin(admin.ModelAdmin):
         return super().get_fieldsets(request, obj)
 
     def get_inline_instances(self, request, obj=None) -> list:
+        inlines = super().get_inline_instances(request, obj)
         if obj and obj.managed_by_oauth:
-            return []
-        return super().get_inline_instances(request, obj)
+            # OAuth sync manages the members; access rules stay editable.
+            return [i for i in inlines if not isinstance(i, TeamMembershipInline)]
+        return inlines
 
 
 class OrgAdminForm(forms.ModelForm):
@@ -484,7 +672,8 @@ class OrgAdminForm(forms.ModelForm):
 
 
 @admin.register(Org)
-class OrgAdmin(admin.ModelAdmin):
+class OrgAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
+    access_rule_inlines = subject_rule_inlines("org")
     list_display = (
         "name",
         "requests_per_minute",
@@ -545,7 +734,8 @@ class TokenAdminForm(forms.ModelForm):
 
 
 @admin.register(Token)
-class TokenAdmin(admin.ModelAdmin):
+class TokenAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
+    access_rule_inlines = subject_rule_inlines("token")
     list_display: ClassVar[tuple] = (
         "name",
         "expires_at",
@@ -689,40 +879,6 @@ class TokenAdmin(admin.ModelAdmin):
     user_link.short_description = "User"
 
 
-RULE_PRECEDENCE_HELP = (
-    "Each rule allows or denies one org, team, user or token. The first matching rule "
-    "wins, falling back to the * rule: personal tokens check token → user → org → *, "
-    "service-account tokens check token → team → org → *, and the website lists use "
-    "user → org → *. Unapproved or missing resources are blocked regardless of rules."
-)
-
-
-class AccessRuleFormSet(forms.BaseInlineFormSet):
-    def clean(self) -> None:
-        super().clean()
-        subjects = set()
-        for form in self.forms:
-            if not hasattr(form, "cleaned_data") or form.cleaned_data.get("DELETE"):
-                continue
-            for field in SUBJECT_FIELDS:
-                if (subject := form.cleaned_data.get(field)) is not None:
-                    if (field, subject.pk) in subjects:
-                        raise ValidationError(
-                            "Only one rule per org, team, user or token is allowed."
-                        )
-                    subjects.add((field, subject.pk))
-
-
-class AccessRuleInline(admin.TabularInline):
-    model = AccessRule
-    formset = AccessRuleFormSet
-    extra = 1
-    fields = ("effect", "org", "team", "user", "token")
-    autocomplete_fields = ("org", "team", "user", "token")
-    verbose_name = "rule"
-    verbose_name_plural = "Rules (choose exactly one org, team, user or token per rule)"
-
-
 @admin.action(description="Approve selected resources")
 def approve(modeladmin, request, queryset: QuerySet[Resource]) -> None:
     count = queryset.update(approved=True)
@@ -743,12 +899,14 @@ class ResourceAdmin(admin.ModelAdmin):
     search_fields: ClassVar[tuple] = ("name", "config_id")
     actions: ClassVar[list] = [approve, revoke_approval]
     readonly_fields: ClassVar[tuple] = ("name", "config_id", "status")
-    fieldsets: ClassVar[tuple] = (
-        (None, {"fields": ("name", "config_id", "status")}),
-        ("Access", {"fields": ("approved", "default_effect"), "description": RULE_PRECEDENCE_HELP}),
-    )
+    fieldsets: ClassVar[tuple] = ((None, {"fields": ("name", "config_id", "status", "approved")}),)
     inlines: ClassVar[list] = [AccessRuleInline]
     kind: ResourceKind
+
+    def get_form(self, request, obj=None, change=False, **kwargs) -> type[forms.ModelForm]:
+        # The rules table shows the * rule as its last row.
+        kwargs["fields"] = ("approved", "default_effect")
+        return super().get_form(request, obj, change, **kwargs)
 
     def get_queryset(self, request) -> QuerySet:
         return (
@@ -771,12 +929,12 @@ class ResourceAdmin(admin.ModelAdmin):
 
     @admin.display(description="Rules")
     def rule_summary(self, obj: Resource) -> str:
-        order = {field: index for index, field in enumerate(SUBJECT_FIELDS)}
+        order = {field: index for index, field in enumerate(RULE_ORDER)}
         rules = sorted(
             obj.rules.all(), key=lambda r: (order.get(r.subject_field, len(order)), r.subject_label)
         )
         return "; ".join(
-            [f"* {obj.default_effect}", *(f"{r.effect} {r.subject_label}" for r in rules)]
+            [*(f"{r.effect} {r.subject_label}" for r in rules), f"* {obj.default_effect}"]
         )
 
 

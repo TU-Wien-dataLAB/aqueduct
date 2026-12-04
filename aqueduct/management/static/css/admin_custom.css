@@ -106,3 +106,64 @@ header * li {
     color: var(--body-quiet-color, #6b7280);
     margin-bottom: 0.25rem;
 }
+
+/* Access rules (models and MCP servers) */
+.aq-access-rules .aq-rules-help {
+    padding: 8px 10px;
+    color: var(--body-quiet-color);
+}
+
+.aq-access-rules td.field-subject .aq-subject-picker {
+    margin-top: 6px;
+}
+
+.aq-access-rules .select2-container {
+    min-width: 20em;
+}
+
+.aq-access-rules tr.aq-everyone-row td {
+    border-top: 2px solid var(--hairline-color);
+}
+
+.aq-subject-rules td.original p {
+    display: none;
+}
+
+.aq-access-rules.inline-group .tabular tr.has_original td,
+.inline-group .tabular .aq-subject-rules tr.has_original td {
+    padding-top: 8px;
+}
+
+.aq-delete-rule {
+    padding: 4px 12px;
+    border: none;
+    border-radius: 4px;
+    background: var(--delete-button-bg);
+    color: var(--button-fg);
+    cursor: pointer;
+}
+
+.aq-delete-rule:hover,
+.aq-delete-rule:focus {
+    background: var(--delete-button-hover-bg);
+}
+
+.aq-rule-deleted .aq-delete-rule {
+    background: var(--close-button-bg);
+}
+
+.aq-rule-deleted .aq-delete-rule:hover,
+.aq-rule-deleted .aq-delete-rule:focus {
+    background: var(--close-button-hover-bg);
+}
+
+.aq-delete-note {
+    display: block;
+    margin-top: 4px;
+    font-size: 0.75rem;
+    color: var(--error-fg);
+}
+
+tr.aq-rule-deleted td:not(.delete) {
+    opacity: 0.4;
+}

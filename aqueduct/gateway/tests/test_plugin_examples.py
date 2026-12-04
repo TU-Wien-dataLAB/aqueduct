@@ -1,9 +1,12 @@
 """Tests for the plugin test-console request/response example generation."""
 
 import json
+from unittest.mock import patch
 
+import openai
 from django.test import SimpleTestCase
 
+from gateway.decorators.plugins import PluginEndpoint, get_plugin_endpoint_registry
 from gateway.plugin_examples import (
     _json_response_example,
     _request_example,
@@ -40,6 +43,47 @@ class BuildApiExamplesTestCase(SimpleTestCase):
     def test_streaming_only_endpoint_has_only_streaming_response(self) -> None:
         speech = next(e for e in build_api_examples() if e["key"] == "audio/speech")
         self.assertEqual([ex["kind"] for ex in speech["response_examples"]], ["streaming"])
+
+    def test_examples_keyed_exactly_like_registry(self) -> None:
+        """The console example list is derived from the live plugin registry."""
+        registry_keys = set(get_plugin_endpoint_registry())
+        example_keys = {entry["key"] for entry in build_api_examples()}
+        self.assertEqual(example_keys, registry_keys)
+
+
+class BuildApiExamplesSyncTestCase(SimpleTestCase):
+    """Adding/removing an API endpoint updates the console examples."""
+
+    @staticmethod
+    def _endpoint(key: str) -> PluginEndpoint:
+        return PluginEndpoint(
+            key=key, pydantic_type=openai.types.EmbeddingCreateParams, response_kind="json"
+        )
+
+    def test_adding_api_adds_its_example(self) -> None:
+        with patch("gateway.plugin_examples.get_plugin_endpoint_registry", return_value={}):
+            self.assertEqual(build_api_examples(), [])
+
+        with patch(
+            "gateway.plugin_examples.get_plugin_endpoint_registry",
+            return_value={"custom/foo": self._endpoint("custom/foo")},
+        ):
+            entries = build_api_examples()
+            self.assertEqual([entry["key"] for entry in entries], ["custom/foo"])
+            entry = entries[0]
+            self.assertEqual(entry["type_name"], "EmbeddingCreateParams")
+            self.assertIn("model", json.loads(entry["request_example"]))
+            self.assertEqual([ex["kind"] for ex in entry["response_examples"]], ["json"])
+
+    def test_removing_api_removes_its_example(self) -> None:
+        with patch(
+            "gateway.plugin_examples.get_plugin_endpoint_registry",
+            return_value={"custom/foo": self._endpoint("custom/foo")},
+        ):
+            self.assertEqual([entry["key"] for entry in build_api_examples()], ["custom/foo"])
+
+        with patch("gateway.plugin_examples.get_plugin_endpoint_registry", return_value={}):
+            self.assertEqual(build_api_examples(), [])
 
 
 class ExampleHelpersTestCase(SimpleTestCase):

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from collections.abc import AsyncGenerator
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,7 +22,7 @@ from django.utils.html import format_html
 from gateway.config import get_files_api_client, get_router_config
 from gateway.plugin_examples import build_api_examples
 from gateway.rate_limiting import get_per_token_usage
-from gateway.response_type import RawJsonResponse
+from gateway.response_type import RawJsonResponse, RawStreamingResponse
 from management.models import (
     Batch,
     FileObject,
@@ -1104,6 +1105,31 @@ class _ConsoleToken:
     user = _ConsoleUser()
 
 
+def _dump_value(value: Any, indent: int | None = None) -> str:
+    """JSON-encode a console value, falling back to ``repr`` for non-serializable data."""
+    try:
+        return json.dumps(value, ensure_ascii=False, indent=indent)
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def _streaming_response_desc(response: RawStreamingResponse) -> str:
+    """A readable description of a streaming response's status/headers."""
+    lines = [f"status: {response.status_code}"]
+    headers = dict(response.headers)
+    if headers:
+        lines.append("headers:")
+        for name, value in headers.items():
+            lines.append(f"  {name}: {value}")
+    else:
+        lines.append("headers: (none)")
+    return "\n".join(lines)
+
+
+def _console_block(label: str, content: str, kind: str) -> dict[str, str]:
+    return {"label": label, "content": content, "kind": kind}
+
+
 @admin.register(Snippet)
 class SnippetAdmin(admin.ModelAdmin):
     form = SnippetAdminForm
@@ -1246,6 +1272,8 @@ class SnippetAdmin(admin.ModelAdmin):
 
         code, payload = "", ""
         results = None
+        api_key = ""
+        streaming = False
 
         if request.method != "POST":
             code = PLUGIN_DEFAULT_CODE
@@ -1254,6 +1282,8 @@ class SnippetAdmin(admin.ModelAdmin):
         if request.method == "POST":
             code = request.POST.get("code", "")
             payload = request.POST.get("payload", "")
+            api_key = request.POST.get("api", "")
+            streaming = request.POST.get("mode", "") == "streaming"
             try:
                 cls = compile_plugin_class(code)
             except ValidationError as e:
@@ -1265,10 +1295,24 @@ class SnippetAdmin(admin.ModelAdmin):
                     except json.JSONDecodeError as e:
                         self.message_user(request, f"Invalid JSON test input: {e}", messages.ERROR)
                     else:
-                        results = self._run_plugin_console(cls, parsed)
-                        self.message_user(
-                            request, "Plugin compiled and ran. Output below.", messages.SUCCESS
-                        )
+                        if streaming and not self._endpoint_supports_streaming(api_key):
+                            self.message_user(
+                                request,
+                                f"Endpoint '{api_key or '(none)'}' does not support streaming.",
+                                messages.ERROR,
+                            )
+                        elif streaming:
+                            results = self._run_plugin_console_streaming(cls, parsed)
+                            self.message_user(
+                                request,
+                                "Plugin compiled and ran (streaming). Output below.",
+                                messages.SUCCESS,
+                            )
+                        else:
+                            results = self._run_plugin_console(cls, parsed)
+                            self.message_user(
+                                request, "Plugin compiled and ran. Output below.", messages.SUCCESS
+                            )
 
         context = {
             **self.admin_site.each_context(request),
@@ -1277,6 +1321,7 @@ class SnippetAdmin(admin.ModelAdmin):
             "payload": payload,
             "results": results,
             "api_list": build_api_examples(),
+            "selected_api": api_key,
         }
         request.current_app = self.admin_site.name
         return TemplateResponse(
@@ -1284,39 +1329,146 @@ class SnippetAdmin(admin.ModelAdmin):
         )
 
     @staticmethod
-    def _run_plugin_console(plugin_cls: type[PluginSnippet], body: Any) -> list[str]:
+    def _run_plugin_console(plugin_cls: type[PluginSnippet], body: Any) -> list[dict[str, str]]:
         """Run a plugin's hooks against a test payload using simple stand-ins."""
-        lines = []
+        blocks: list[dict[str, str]] = []
         plugin = plugin_cls()
         request = _ConsoleRequest()
         token = _ConsoleToken()
 
         if not isinstance(body, dict):
-            lines.append(
-                f"before_request skipped: test input must be a JSON object, "
-                f"got {type(body).__name__}"
+            blocks.append(
+                _console_block(
+                    "before_request skipped: test input must be a JSON object, "
+                    f"got {type(body).__name__}",
+                    "",
+                    "note",
+                )
             )
-            return lines
+            return blocks
 
+        blocks.append(_console_block("Before request", _dump_value(body, 2), "json"))
         try:
             result = plugin.before_request(request, token, body)
         except Exception as e:
-            lines.append(f"before_request raised {e!r}")
+            blocks.append(_console_block(f"before_request raised {e!r}", "", "note"))
         else:
             if result is not None:
-                lines.append(f"before_request returned transformed body: {result!r}")
+                body = result
+                blocks.append(
+                    _console_block("before_request returned a transformed body", "", "note")
+                )
             else:
-                lines.append("before_request ran; body unchanged")
+                blocks.append(_console_block("before_request ran; body unchanged", "", "note"))
+            blocks.append(_console_block("After request", _dump_value(body, 2), "json"))
 
         response = RawJsonResponse({"id": "chatcmpl-test", "choices": [], "usage": {}})
+        blocks.append(_console_block("Before response", _dump_value(response.data, 2), "json"))
         try:
             result = plugin.after_response(response)
         except Exception as e:
-            lines.append(f"after_response raised {e!r}")
+            blocks.append(_console_block(f"after_response raised {e!r}", "", "note"))
         else:
             if result is not None:
-                lines.append("after_response returned a replacement response")
+                response = result
+                blocks.append(
+                    _console_block("after_response returned a replacement response", "", "note")
+                )
             else:
-                lines.append("after_response ran; response unchanged")
+                blocks.append(_console_block("after_response ran; response unchanged", "", "note"))
+            blocks.append(
+                _console_block(
+                    "After response", _dump_value(getattr(response, "data", response), 2), "json"
+                )
+            )
 
-        return lines
+        return blocks
+
+    @staticmethod
+    def _endpoint_supports_streaming(api_key: str) -> bool:
+        """Whether the selected endpoint exposes a streaming response example."""
+        for entry in build_api_examples():
+            if entry["key"] == api_key:
+                return any(ex["kind"] == "streaming" for ex in entry["response_examples"])
+        return False
+
+    @staticmethod
+    def _console_streaming_response() -> RawStreamingResponse:
+        """A minimal streaming response stand-in for the test console.
+
+        Only headers/status are exercised (``after_streaming_response`` does not
+        touch content), so the body is a tiny fake SSE stream. The response is
+        never iterated in the console, so no ``request_log`` is needed.
+        """
+
+        async def _chunks() -> AsyncGenerator[bytes, None]:
+            yield b'data: {"id": "chatcmpl-test", "choices": [], "usage": {}}\n\n'
+            yield b"data: [DONE]\n\n"
+
+        return RawStreamingResponse(_chunks(), None)
+
+    @staticmethod
+    def _run_plugin_console_streaming(
+        plugin_cls: type[PluginSnippet], body: Any
+    ) -> list[dict[str, str]]:
+        """Run a plugin's streaming hooks against a test payload using simple stand-ins."""
+        blocks: list[dict[str, str]] = []
+        plugin = plugin_cls()
+        request = _ConsoleRequest()
+        token = _ConsoleToken()
+
+        if not isinstance(body, dict):
+            blocks.append(
+                _console_block(
+                    "before_request skipped: test input must be a JSON object, "
+                    f"got {type(body).__name__}",
+                    "",
+                    "note",
+                )
+            )
+            return blocks
+
+        blocks.append(_console_block("Before request", _dump_value(body, 2), "json"))
+        try:
+            result = plugin.before_request(request, token, body)
+        except Exception as e:
+            blocks.append(_console_block(f"before_request raised {e!r}", "", "note"))
+        else:
+            if result is not None:
+                body = result
+                blocks.append(
+                    _console_block("before_request returned a transformed body", "", "note")
+                )
+            else:
+                blocks.append(_console_block("before_request ran; body unchanged", "", "note"))
+            blocks.append(_console_block("After request", _dump_value(body, 2), "json"))
+
+        response = SnippetAdmin._console_streaming_response()
+        blocks.append(
+            _console_block(
+                "Before response (streaming)", _streaming_response_desc(response), "stream"
+            )
+        )
+        try:
+            result = plugin.after_streaming_response(response)
+        except Exception as e:
+            blocks.append(_console_block(f"after_streaming_response raised {e!r}", "", "note"))
+        else:
+            if result is not None:
+                response = result
+                blocks.append(
+                    _console_block(
+                        "after_streaming_response returned a replacement response", "", "note"
+                    )
+                )
+            else:
+                blocks.append(
+                    _console_block("after_streaming_response ran; response unchanged", "", "note")
+                )
+            blocks.append(
+                _console_block(
+                    "After response (streaming)", _streaming_response_desc(response), "stream"
+                )
+            )
+
+        return blocks

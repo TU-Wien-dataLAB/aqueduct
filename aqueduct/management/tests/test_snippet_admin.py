@@ -1,11 +1,14 @@
 """Tests for the Snippet admin surface (validation, superuser gating, console)."""
 
 import json
+from unittest.mock import patch
 
+import openai
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
+from gateway.decorators.plugins import PluginEndpoint
 from management.admin import SnippetAdminForm
 from management.auth import OIDCBackend
 from management.models import Snippet, SnippetType
@@ -376,6 +379,16 @@ class MyPlugin(PluginSnippet):
         response.data["audited"] = True
 """
 
+STREAMING_PLUGIN_CODE = """\
+class MyPlugin(PluginSnippet):
+    def before_request(self, request, token, body):
+        body["streaming"] = True
+        return body
+
+    def after_streaming_response(self, response):
+        response["X-Test"] = "ok"
+"""
+
 
 @override_settings(ADMIN_SUPERUSER_EMAILS=[SUPERUSER_EMAIL])
 class PluginConsoleTestCase(TestCase):
@@ -401,8 +414,15 @@ class PluginConsoleTestCase(TestCase):
         )
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "Plugin compiled and ran.")
-        self.assertContains(resp, "before_request returned transformed body")
+        self.assertContains(resp, "before_request returned a transformed body")
         self.assertContains(resp, "after_response ran")
+        # The console shows clearly-labelled before/after phases with the actual
+        # request body and response data so the plugin's effect is visible.
+        self.assertContains(resp, "Before request")
+        self.assertContains(resp, "After request")
+        self.assertContains(resp, "Before response")
+        self.assertContains(resp, "After response")
+        self.assertContains(resp, "chatcmpl-test")
 
     def test_rejects_invalid_code(self):
         resp = self.client.post(
@@ -475,3 +495,95 @@ class PluginConsoleTestCase(TestCase):
         # JSON-only endpoints expose only a JSON example.
         embeddings = next(item for item in payload if item["key"] == "embeddings")
         self.assertEqual([ex["kind"] for ex in embeddings["response_examples"]], ["json"])
+
+    def test_console_examples_track_registry_additions_and_removals(self) -> None:
+        # The example part of the console page is derived from the live plugin
+        # registry, so adding/removing an API endpoint updates it too.
+        endpoint = PluginEndpoint(
+            key="custom/foo", pydantic_type=openai.types.EmbeddingCreateParams, response_kind="json"
+        )
+        with patch(
+            "gateway.plugin_examples.get_plugin_endpoint_registry",
+            return_value={"custom/foo": endpoint},
+        ):
+            resp = self.client.get(self.url)
+            self.assertEqual(resp.status_code, 200)
+            payload = json.loads(self._api_list_json(resp))
+            self.assertEqual([item["key"] for item in payload], ["custom/foo"])
+            foo = payload[0]
+            self.assertEqual(foo["type_name"], "EmbeddingCreateParams")
+            self.assertIn("model", foo["request_example"])
+            self.assertEqual([ex["kind"] for ex in foo["response_examples"]], ["json"])
+
+        with patch("gateway.plugin_examples.get_plugin_endpoint_registry", return_value={}):
+            resp = self.client.get(self.url)
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(json.loads(self._api_list_json(resp)), [])
+
+    def test_streaming_button_rendered_and_hidden_by_default(self) -> None:
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'id="id-test-streaming"')
+        self.assertContains(resp, 'name="mode" value="streaming"')
+        # Hidden until a streaming-capable endpoint is selected (client-side JS).
+        self.assertContains(resp, 'id="id-test-streaming" class="default" style="display:none;"')
+        # Django admin's base.css styles <input> submits but not the <button> tag,
+        # so the console provides its own styling to render a real button.
+        self.assertContains(resp, ".submit-row button.default")
+        self.assertContains(resp, "var(--default-button-bg)")
+
+    def test_streaming_post_runs_streaming_hook(self) -> None:
+        resp = self.client.post(
+            self.url,
+            {
+                "code": STREAMING_PLUGIN_CODE,
+                "payload": json.dumps({"model": "gpt-4.1-nano", "messages": []}),
+                "api": "chat/completions",
+                "mode": "streaming",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Plugin compiled and ran (streaming).")
+        self.assertContains(resp, "before_request returned a transformed body")
+        self.assertContains(resp, "after_streaming_response ran; response unchanged")
+        # The console shows clearly-labelled before/after phases with the actual
+        # request body and streaming response (status/headers) so the plugin's
+        # effect is visible.
+        self.assertContains(resp, "Before request")
+        self.assertContains(resp, "After request")
+        self.assertContains(resp, "Before response (streaming)")
+        self.assertContains(resp, "After response (streaming)")
+        self.assertContains(resp, "status: 200")
+        self.assertContains(resp, "text/event-stream")
+        self.assertContains(resp, "X-Test")
+
+    def test_streaming_post_rejected_for_non_streaming_endpoint(self) -> None:
+        resp = self.client.post(
+            self.url,
+            {
+                "code": STREAMING_PLUGIN_CODE,
+                "payload": json.dumps({"model": "gpt-4.1-nano"}),
+                "api": "embeddings",
+                "mode": "streaming",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        # The message is HTML-escaped (apostrophes become &#x27;), so match on a
+        # quote-free substring.
+        self.assertContains(resp, "does not support streaming.")
+        # The streaming hook must not run / succeed for a non-streaming endpoint.
+        self.assertNotContains(resp, "Plugin compiled and ran (streaming).")
+        self.assertNotContains(resp, "after_streaming_response ran")
+
+    def test_streaming_post_restores_selected_api(self) -> None:
+        resp = self.client.post(
+            self.url,
+            {
+                "code": STREAMING_PLUGIN_CODE,
+                "payload": json.dumps({"model": "gpt-4.1-nano"}),
+                "api": "chat/completions",
+                "mode": "streaming",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'data-selected-api="chat/completions"')

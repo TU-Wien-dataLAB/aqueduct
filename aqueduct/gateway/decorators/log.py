@@ -103,7 +103,7 @@ def log_request(view_func: AsyncView) -> AsyncView:
         if not isinstance(result, StreamingHttpResponse):
             await sync_to_async(record_token_usage)(request_log.token_id, request_log.token_usage)
         else:
-            if isinstance(result, RawStreamingResponse) and result.request_body is None:
+            if isinstance(result, RawStreamingResponse):
                 result.request_body = pydantic_model
             streaming_content = cast("AsyncIterator[bytes]", result.streaming_content)
             result.streaming_content = _guard_stream(streaming_content, request_log.path)

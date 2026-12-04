@@ -3,10 +3,10 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
-from functools import reduce
+from functools import lru_cache, reduce
 from typing import Any, Literal, TypeVar
 
-import litellm
+import tiktoken
 from asgiref.sync import sync_to_async
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection
@@ -116,14 +116,38 @@ def _apply_transforms(chunk: T, transforms: list[Callable[[T], T]]) -> T:
     return reduce(lambda obj, tr: tr(obj), transforms, chunk)
 
 
-def _count_text_tokens(model: str, text: str) -> int:
-    """Estimate BPE token count for ``text`` using LiteLLM's local tokenizer."""
+TOKENIZER_ENCODING = "o200k_base"
+
+_VISIBLE_TEXT_DELTA_EVENTS = (
+    "response.output_text.delta",
+    "response.function_call_arguments.delta",
+    "transcript.text.delta",
+)
+
+
+@lru_cache(maxsize=1)
+def _get_tokenizer() -> tiktoken.Encoding:
+    return tiktoken.get_encoding(TOKENIZER_ENCODING)
+
+
+def preload_tokenizer() -> None:
+    """Warm the ``o200k_base`` BPE tokenizer so requests never download or parse it."""
+    try:
+        _get_tokenizer()
+    except Exception:
+        log.warning(
+            "Failed to preload tiktoken %s encoding at startup", TOKENIZER_ENCODING, exc_info=True
+        )
+
+
+def _count_text_tokens(text: str) -> int:
+    """Estimate BPE token count for ``text`` using tiktoken's ``o200k_base`` encoding."""
     if not text:
         return 0
     try:
-        return max(0, int(litellm.token_counter(model=model or "gpt-4o", text=text)))
+        return len(_get_tokenizer().encode(text, disallowed_special=()))
     except Exception:
-        log.debug("Failed to count text tokens for model %r", model, exc_info=True)
+        log.debug("Failed to count text tokens with tiktoken", exc_info=True)
         return 0
 
 
@@ -141,6 +165,26 @@ def _content_to_text(content: object) -> str:
             if isinstance(text, str) and text:
                 out.append(text)
     return "\n".join(out)
+
+
+def _message_to_text(msg: object) -> str:
+    if not isinstance(msg, Mapping):
+        return ""
+    parts: list[str] = []
+    content_text = _content_to_text(msg.get("content"))
+    if content_text:
+        parts.append(content_text)
+    tool_calls = msg.get("tool_calls")
+    if isinstance(tool_calls, list):
+        parts.extend(
+            call_text
+            for tc in tool_calls
+            if (call_text := _extract_call_fields(_get_field(tc, "function")))
+        )
+    fn_call = _extract_call_fields(msg.get("function_call"))
+    if fn_call:
+        parts.append(fn_call)
+    return "\n".join(parts)
 
 
 def _responses_input_to_text(resp_input: object) -> str:
@@ -164,35 +208,33 @@ def _responses_input_to_text(resp_input: object) -> str:
     return "\n".join(parts)
 
 
-def _estimate_prompt_tokens(model: str, prompt: object) -> int:
+def _estimate_prompt_tokens(prompt: object) -> int:
     if isinstance(prompt, str):
-        return _count_text_tokens(model, prompt)
+        return _count_text_tokens(prompt)
     if not isinstance(prompt, list) or not prompt:
         return 0
     if isinstance(prompt[0], int):
         return len(prompt)
     if isinstance(prompt[0], list):
         return sum(len(item) for item in prompt if isinstance(item, list))
-    return sum(_count_text_tokens(model, item) for item in prompt if isinstance(item, str))
+    return sum(_count_text_tokens(item) for item in prompt if isinstance(item, str))
 
 
-def _estimate_input_tokens(model: str, request_body: Mapping[str, object] | None) -> int:
+def _estimate_input_tokens(request_body: Mapping[str, object] | None) -> int:
     """Estimate request input tokens when a stream ends before upstream reports usage."""
     if not request_body:
         return 0
-    raw_model = request_body.get("model")
-    effective_model = model or (raw_model if isinstance(raw_model, str) and raw_model else "gpt-4o")
     try:
         messages = request_body.get("messages")
         if isinstance(messages, list) and messages:
+            msg_parts = [text for msg in messages if (text := _message_to_text(msg))]
             tools = request_body.get("tools")
-            kwargs: dict[str, Any] = {"model": effective_model, "messages": messages}
             if isinstance(tools, list) and tools:
-                kwargs["tools"] = tools
-            return max(0, int(litellm.token_counter(**kwargs)))
+                msg_parts.append(json.dumps(tools, separators=(",", ":")))
+            return _count_text_tokens("\n".join(msg_parts))
 
         if "prompt" in request_body:
-            return _estimate_prompt_tokens(effective_model, request_body.get("prompt"))
+            return _estimate_prompt_tokens(request_body.get("prompt"))
 
         instructions = request_body.get("instructions")
         instr_text = instructions if isinstance(instructions, str) else ""
@@ -201,9 +243,9 @@ def _estimate_input_tokens(model: str, request_body: Mapping[str, object] | None
         )
         parts = [s for s in (instr_text, input_text) if s]
         if parts:
-            return _count_text_tokens(effective_model, "\n".join(parts))
+            return _count_text_tokens("\n".join(parts))
     except Exception:
-        log.debug("Failed to estimate input tokens for model %r", effective_model, exc_info=True)
+        log.debug("Failed to estimate input tokens", exc_info=True)
     return 0
 
 
@@ -261,10 +303,13 @@ def _extract_stream_chunk_text(chunk: object) -> tuple[str, str]:
         return "".join(visible), "".join(reasoning)
 
     event_type = _get_field(chunk, "type")
-    if isinstance(event_type, str) and event_type.endswith(".delta"):
+    if isinstance(event_type, str):
         delta_text = _get_field(chunk, "delta")
         if isinstance(delta_text, str) and delta_text:
-            return ("", delta_text) if "reasoning" in event_type else (delta_text, "")
+            if event_type in _VISIBLE_TEXT_DELTA_EVENTS:
+                return delta_text, ""
+            if event_type.startswith("response.reasoning") and event_type.endswith(".delta"):
+                return "", delta_text
 
     return "", ""
 
@@ -273,20 +318,19 @@ def _build_incomplete_usage(
     token_usage: Usage,
     visible_parts: list[str],
     reasoning_parts: list[str],
-    model_name: str,
     request_body: Mapping[str, object] | None,
 ) -> Usage:
     in_tokens = (
         token_usage.input_tokens
         if token_usage.input_tokens > 0
-        else _estimate_input_tokens(model_name, request_body)
+        else _estimate_input_tokens(request_body)
     )
     if token_usage.output_tokens > 0:
         out_tokens = token_usage.output_tokens
         reas_tokens = token_usage.reasoning_tokens
     else:
-        vis_tokens = _count_text_tokens(model_name, "".join(visible_parts))
-        reas_tokens = _count_text_tokens(model_name, "".join(reasoning_parts))
+        vis_tokens = _count_text_tokens("".join(visible_parts))
+        reas_tokens = _count_text_tokens("".join(reasoning_parts))
         out_tokens = vis_tokens + reas_tokens
     return Usage(
         input_tokens=in_tokens,
@@ -303,7 +347,11 @@ def _finalize_stream_log(
     usage: Usage | None,
     *,
     record_limits: bool,
+    incomplete_stream: tuple[list[str], list[str], Mapping[str, object] | None] | None = None,
 ) -> None:
+    if incomplete_stream is not None and usage is not None:
+        visible_parts, reasoning_parts, request_body = incomplete_stream
+        usage = _build_incomplete_usage(usage, visible_parts, reasoning_parts, request_body)
     if usage is not None:
         request_log.token_usage = usage
     request_log.status_code = status
@@ -350,19 +398,14 @@ class RawStreamingResponse(StreamingHttpResponse):
         if self.request_log is None:
             return
         is_openai = self.mode == "openai"
-        usage = (
-            _build_incomplete_usage(
-                token_usage,
-                visible_parts,
-                reasoning_parts,
-                self.request_log.model or "",
-                self.request_body,
-            )
-            if is_openai
-            else None
-        )
+        incomplete = (visible_parts, reasoning_parts, self.request_body) if is_openai else None
         await sync_to_async(_finalize_stream_log)(
-            self.request_log, status, start_time, usage, record_limits=is_openai
+            self.request_log,
+            status,
+            start_time,
+            token_usage if is_openai else None,
+            record_limits=is_openai,
+            incomplete_stream=incomplete,
         )
 
     async def _iter_stream(self, streaming_content: AsyncIterator[Any]) -> AsyncGenerator[bytes]:

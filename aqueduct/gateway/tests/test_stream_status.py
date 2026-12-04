@@ -8,12 +8,12 @@ Streaming requests only learn their final status when the stream ends:
 
 import asyncio
 import json
+import threading
 from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
-import litellm
+import tiktoken
 from asgiref.sync import sync_to_async
-from django.core.cache import cache
 from django.db import connections
 from django.test import TestCase, TransactionTestCase
 from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
@@ -23,7 +23,7 @@ from openai.types.responses import ResponseTextDeltaEvent
 from pydantic import BaseModel
 
 from gateway.rate_limiting import get_per_token_usage
-from gateway.response_type import RawStreamingResponse
+from gateway.response_type import RawStreamingResponse, _build_incomplete_usage
 from gateway.tests.utils.base import ChatCompletionsBase
 from management.models import Org, Request, Token, Usage
 
@@ -248,18 +248,22 @@ class _TextCompletionChunk(BaseModel):
     choices: list[dict[str, Any]]
 
 
+class _DeltaEvent(BaseModel):
+    type: str
+    delta: str
+
+
+def _o200k_count(text: str) -> int:
+    return len(tiktoken.get_encoding("o200k_base").encode(text, disallowed_special=()))
+
+
 class AbortedAndFailedStreamTokenUsageTests(TestCase):
     """Tests that aborted (499) and failed (500) streams estimate and record token usage (#256)."""
 
     fixtures: ClassVar[list[str]] = ["gateway_data.json"]
 
     def setUp(self) -> None:
-        cache.clear()
         self.token = Token.objects.get(name="My Token")
-
-    def tearDown(self) -> None:
-        cache.clear()
-        super().tearDown()
 
     async def _make_request_log(self, path: str = "/v1/chat/completions") -> Request:
         return await Request.objects.acreate(
@@ -267,8 +271,15 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
         )
 
     async def test_client_close_mid_stream_estimates_and_records_token_usage(self) -> None:
-        messages = [{"role": "user", "content": "Explain rate limiting in one sentence."}]
+        prompt_text = "Explain rate limiting in one sentence."
+        messages = [{"role": "user", "content": prompt_text}]
         request_body: dict[str, object] = {"model": "gpt-4.1-nano", "messages": messages}
+        counting_threads: list[int] = []
+        loop_thread = threading.get_ident()
+
+        def spy_build(*args: Any, **kwargs: Any) -> Usage:
+            counting_threads.append(threading.get_ident())
+            return _build_incomplete_usage(*args, **kwargs)
 
         async def fake_stream():
             yield _chunk("Rate limiting")
@@ -280,14 +291,18 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
             streaming_content=fake_stream(), request_log=request_log, request_body=request_body
         )
 
-        stream = _underlying_stream(response)
-        await anext(stream)
-        await anext(stream)
-        await stream.aclose()
+        with patch("gateway.response_type._build_incomplete_usage", side_effect=spy_build):
+            stream = _underlying_stream(response)
+            await anext(stream)
+            await anext(stream)
+            await stream.aclose()
+
+        self.assertEqual(len(counting_threads), 1)
+        self.assertNotEqual(counting_threads[0], loop_thread)
 
         await request_log.arefresh_from_db()
-        expected_in = litellm.token_counter(model="gpt-4.1-nano", messages=messages)
-        expected_out = litellm.token_counter(model="gpt-4.1-nano", text="Rate limiting caps token")
+        expected_in = _o200k_count(prompt_text)
+        expected_out = _o200k_count("Rate limiting caps token")
         self.assertEqual(request_log.status_code, 499)
         self.assertEqual(request_log.input_tokens, expected_in)
         self.assertEqual(request_log.output_tokens, expected_out)
@@ -299,7 +314,8 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
         self.assertEqual(buckets[self.token.id]["min"]["out"], expected_out)
 
     async def test_cancelled_stream_estimates_reasoning_without_double_counting(self) -> None:
-        messages = [{"role": "user", "content": "What is 6 times 7?"}]
+        prompt_text = "What is 6 times 7?"
+        messages = [{"role": "user", "content": prompt_text}]
         request_body: dict[str, object] = {"model": "gpt-4.1-nano", "messages": messages}
         yielded_both = asyncio.Event()
 
@@ -338,11 +354,9 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
             await task
 
         await request_log.arefresh_from_db()
-        expected_in = litellm.token_counter(model="gpt-4.1-nano", messages=messages)
-        expected_reasoning = litellm.token_counter(
-            model="gpt-4.1-nano", text="Six multiplied by seven is forty-two."
-        )
-        expected_visible = litellm.token_counter(model="gpt-4.1-nano", text="The answer is 42.")
+        expected_in = _o200k_count(prompt_text)
+        expected_reasoning = _o200k_count("Six multiplied by seven is forty-two.")
+        expected_visible = _o200k_count("The answer is 42.")
         expected_out = expected_reasoning + expected_visible
 
         self.assertEqual(request_log.status_code, 499)
@@ -355,7 +369,8 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
         self.assertEqual(buckets[self.token.id]["min"]["out"], expected_out)
 
     async def test_upstream_failure_estimates_and_records_token_usage(self) -> None:
-        messages = [{"role": "user", "content": "Write a short paragraph."}]
+        prompt_text = "Write a short paragraph."
+        messages = [{"role": "user", "content": prompt_text}]
         request_body: dict[str, object] = {"model": "gpt-4.1-nano", "messages": messages}
 
         async def failing_stream():
@@ -371,10 +386,8 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
             _ = [chunk async for chunk in _underlying_stream(response)]
 
         await request_log.arefresh_from_db()
-        expected_in = litellm.token_counter(model="gpt-4.1-nano", messages=messages)
-        expected_out = litellm.token_counter(
-            model="gpt-4.1-nano", text="Partial streamed answer before error"
-        )
+        expected_in = _o200k_count(prompt_text)
+        expected_out = _o200k_count("Partial streamed answer before error")
         self.assertEqual(request_log.status_code, 500)
         self.assertEqual(request_log.input_tokens, expected_in)
         self.assertEqual(request_log.output_tokens, expected_out)
@@ -411,9 +424,7 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
             _ = [chunk async for chunk in _underlying_stream(response)]
 
         await request_log.arefresh_from_db()
-        expected_out = litellm.token_counter(
-            model="gpt-4.1-nano", text="Generated text before crash"
-        )
+        expected_out = _o200k_count("Generated text before crash")
         expected_prompt_tokens = 37
         expected_cached_tokens = 20
         self.assertEqual(request_log.status_code, 500)
@@ -432,6 +443,13 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
                 sequence_number=1,
                 type="response.output_text.delta",
             )
+            yield _DeltaEvent(type="response.reasoning_summary_text.delta", delta="Think step")
+            yield _DeltaEvent(type="response.function_call_arguments.delta", delta='{"q":"vienna"}')
+            yield _DeltaEvent(type="transcript.text.delta", delta=" spoken words")
+            yield _DeltaEvent(type="response.audio.delta", delta="UklGRiQAAABXQVZFZm10IBAAAAABAAEA")
+            yield _DeltaEvent(
+                type="response.output_audio.delta", delta="UklGRiQAAABXQVZFZm10IBAAAAABAAEA"
+            )
             await asyncio.sleep(3600)
 
         req_resp = await self._make_request_log(path="/v1/responses")
@@ -445,12 +463,17 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
             },
         )
         it = _underlying_stream(resp_obj)
-        await anext(it)
+        for _ in range(6):
+            await anext(it)
         await it.aclose()
         await req_resp.arefresh_from_db()
+        expected_resp_in = _o200k_count("Be polite.\nSay hello")
+        expected_resp_vis = _o200k_count('Hello from responses stream{"q":"vienna"} spoken words')
+        expected_resp_reas = _o200k_count("Think step")
         self.assertEqual(req_resp.status_code, 499)
-        self.assertGreater(req_resp.input_tokens, 0)
-        self.assertGreater(req_resp.output_tokens, 0)
+        self.assertEqual(req_resp.input_tokens, expected_resp_in)
+        self.assertEqual(req_resp.reasoning_tokens, expected_resp_reas)
+        self.assertEqual(req_resp.output_tokens, expected_resp_vis + expected_resp_reas)
 
         async def completions_stream():
             yield _TextCompletionChunk(choices=[{"index": 0, "text": "Once upon a time in Vienna"}])
@@ -466,20 +489,12 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
             _ = [c async for c in _underlying_stream(cmpl_obj)]
         await req_cmpl.arefresh_from_db()
         self.assertEqual(req_cmpl.status_code, 500)
-        self.assertGreater(req_cmpl.input_tokens, 0)
-        self.assertGreater(req_cmpl.output_tokens, 0)
+        self.assertEqual(req_cmpl.input_tokens, _o200k_count("Start a story:"))
+        self.assertEqual(req_cmpl.output_tokens, _o200k_count("Once upon a time in Vienna"))
 
 
 class AbortedStreamRateLimitBypassTests(ChatCompletionsBase):
     """End-to-end check that incomplete streams count toward token rate limits (#256)."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        cache.clear()
-
-    def tearDown(self) -> None:
-        cache.clear()
-        super().tearDown()
 
     async def test_aborted_chat_stream_enforces_output_token_rate_limit(self) -> None:
         output_limit = 3

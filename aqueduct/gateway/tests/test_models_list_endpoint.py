@@ -1,8 +1,29 @@
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
+
 from gateway.config import get_router_config
+from gateway.tests.utils import _build_chat_headers
 from gateway.tests.utils.base import GatewayIntegrationTestCase
-from management.models import AccessEffect, AccessRule, Org, Request, Resource, ResourceKind
+from management.models import (
+    AccessEffect,
+    AccessRule,
+    Org,
+    Request,
+    Resource,
+    ResourceKind,
+    ServiceAccount,
+    Team,
+    Token,
+    UserProfile,
+)
+
+
+def new_key(token: Token) -> str:
+    """Give the token a new key and return it."""
+    key = token._set_new_key()
+    token.save()
+    return key
 
 
 class ListModelsIntegrationTest(GatewayIntegrationTestCase):
@@ -135,3 +156,38 @@ class ListModelsIntegrationTest(GatewayIntegrationTestCase):
         response = self.client.get("/model_group/info", headers=self.headers)
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual({entry["model_group"] for entry in response.json()}, expected)
+
+    def test_org_deny_with_team_allow_lists_the_model_for_the_teams_service_keys_only(self):
+        """d1-3B is denied for org E060 and allowed for its team Whale. Team rules cover
+        only the team's service-account keys: Whale's members still lose the model on
+        their personal keys, which check token -> user -> org."""
+        model = "LiquidAI/d1-3B"
+        e060, whale = Org.objects.get(name="E060"), Team.objects.get(name="Whale")
+        d1 = Resource.objects.get(kind=ResourceKind.MODEL, config_id=model)
+        AccessRule.objects.create(resource=d1, effect=AccessEffect.DENY, org=e060)
+        AccessRule.objects.create(resource=d1, effect=AccessEffect.ALLOW, team=whale)
+
+        me = get_user_model().objects.get(username="Me")
+        dolphin = ServiceAccount.objects.create(
+            name="dolphin-bot", team=Team.objects.create(name="Dolphin", org=e060)
+        )
+        marie = get_user_model().objects.create_user("Marie", "marie@example.com")
+        UserProfile.objects.create(user=marie, org=Org.objects.create(name="Physics"))
+        keys = {
+            "Me's personal key (member of Whale)": (self.AQUEDUCT_ACCESS_TOKEN, False),
+            "Whale's service-account key": (
+                new_key(Token.objects.get(service_account__team=whale)),
+                True,
+            ),
+            "Dolphin's service-account key (other team, same org)": (
+                new_key(Token(name="dolphin", user=me, service_account=dolphin)),
+                False,
+            ),
+            "Marie's personal key (other org)": (new_key(Token(name="marie", user=marie)), True),
+        }
+
+        for label, (key, listed) in keys.items():
+            with self.subTest(label):
+                response = self.client.get("/models", headers=_build_chat_headers(key))
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertEqual(model in {m["id"] for m in response.json()["data"]}, listed)

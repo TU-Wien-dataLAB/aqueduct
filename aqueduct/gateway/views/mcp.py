@@ -11,7 +11,7 @@ from django.views.decorators.http import require_http_methods
 from mcp.shared.inbound import encode_header_value
 from mcp.types import LATEST_PROTOCOL_VERSION, JSONRPCMessage, jsonrpc_message_adapter
 
-from gateway.config import get_mcp_config
+from gateway.config import MCPServerConfig
 from gateway.decorators import (
     check_mcp_server_availability,
     log_request,
@@ -129,11 +129,15 @@ async def mcp_server(
     request: ASGIRequest,
     name: str | None,
     json_rpc_message: JSONRPCMessage | None = None,
+    mcp_server_config: MCPServerConfig | None = None,
     *args: Any,
     **kwargs: Any,
 ) -> RawJsonResponse | StreamingHttpResponse | HttpResponse:
     if name is None:
         return error_response("Server name is required", status=400)
+    if mcp_server_config is None:
+        log.error("mcp_server view used without @check_mcp_server_availability decorator")
+        return error_response("Internal server error", status=500)
 
     method_header = request.headers.get(MCP_METHOD_HEADER)
     if not method_header:
@@ -143,18 +147,7 @@ async def mcp_server(
     if json_rpc_message is None:
         return error_response("Missing JSON-RPC message", status=400)
 
-    try:
-        mcp_config = get_mcp_config()
-        server_config = mcp_config[name]
-        url = server_config["url"]
-    except KeyError:
-        log.debug("MCP server '%s' not found", name)
-        return error_response(f"MCP server '{name}' not found", status=404)
-    except RuntimeError as e:
-        log.exception("Unable to load MCP config: %s", e)
-        return error_response(f"MCP server config unavailable: {e!s}", status=503)
-
     log.info(
         "MCP relay POST - Server: '%s', Method: %s", name, getattr(json_rpc_message, "method", None)
     )
-    return await _relay(url, json_rpc_message, request.headers)
+    return await _relay(mcp_server_config["url"], json_rpc_message, request.headers)

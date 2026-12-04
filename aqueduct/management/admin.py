@@ -8,24 +8,30 @@ from typing import Any, ClassVar
 
 from django import forms
 from django.contrib import admin, messages
+from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
-from django.db.models import Q, QuerySet
+from django.db.models import Case, Q, QuerySet, When
 from django.http import HttpResponse
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.urls.resolvers import URLPattern
 from django.utils.html import format_html
 
-from gateway.config import get_files_api_client, get_router_config
+from gateway.config import get_files_api_client
 from gateway.rate_limiting import get_per_token_usage
 from management.models import (
+    AccessRule,
     Batch,
     FileObject,
     LimitSet,
+    MCPServerResource,
+    ModelResource,
     Org,
     Request,
+    Resource,
+    ResourceKind,
     ServiceAccount,
     Snippet,
     SnippetType,
@@ -37,6 +43,8 @@ from management.models import (
     VectorStoreFile,
     VectorStoreFileBatch,
 )
+from management.models.resource import SUBJECT_FIELDS, SUBJECT_LABEL_RELATIONS
+from management.resource_access import resource_access
 from management.snippets import ConfigSnippet, compile_snippet, get_config_snippet
 
 log = logging.getLogger("aqueduct")
@@ -62,74 +70,8 @@ def format_unix_timestamp(timestamp: int | None) -> str:
         return str(timestamp)
 
 
-def get_model_choices() -> list[str]:
-    config = get_router_config()
-    return [m["model_name"] for m in config.get("model_list", [])]
-
-
-def get_mcp_server_choices() -> list[str]:
-    from gateway.config import get_mcp_config
-
-    try:
-        config = get_mcp_config()
-        return list(config.keys())
-    except RuntimeError:
-        return []
-
-
-class ExcludedModelsAdminForm(forms.ModelForm):
+class UserProfileAdminForm(forms.ModelForm):
     class Meta:
-        model = None  # To be specified by subclass
-        fields: ClassVar[list[str]] = []
-
-    excluded_models = forms.MultipleChoiceField(
-        choices=[],
-        required=False,
-        widget=forms.CheckboxSelectMultiple(),
-        label="Excluded Models",
-        help_text="Choose models to be excluded.",
-    )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # Dynamically provide choices using get_model_choices
-        from .admin import get_model_choices
-
-        self.fields["excluded_models"].choices = [(m, m) for m in get_model_choices()]
-        if self.instance and getattr(self.instance, "excluded_models", None):
-            self.initial["excluded_models"] = self.instance.excluded_models
-
-    def clean_excluded_models(self) -> list[str]:
-        # Store as list/JSON, not string
-        return self.cleaned_data["excluded_models"]
-
-
-class ExcludedMCPServersAdminForm(forms.ModelForm):
-    class Meta:
-        model = None  # To be specified by subclass
-        fields: ClassVar[list[str]] = []
-
-    excluded_mcp_servers = forms.MultipleChoiceField(
-        choices=[],
-        required=False,
-        widget=forms.CheckboxSelectMultiple(),
-        label="Excluded MCP Servers",
-        help_text="Choose MCP servers to be excluded.",
-    )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["excluded_mcp_servers"].choices = [(s, s) for s in get_mcp_server_choices()]
-        if self.instance and getattr(self.instance, "excluded_mcp_servers", None):
-            self.initial["excluded_mcp_servers"] = self.instance.excluded_mcp_servers
-
-    def clean_excluded_mcp_servers(self) -> list[str]:
-        # Store as list/JSON, not string
-        return self.cleaned_data["excluded_mcp_servers"]
-
-
-class UserProfileAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
-    class Meta(ExcludedModelsAdminForm.Meta):
         model = UserProfile
         fields: ClassVar[list[str]] = [
             "user",
@@ -141,10 +83,6 @@ class UserProfileAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm)
             "hourly_limit_multiplier",
             "daily_limit_multiplier",
             "concurrent_requests_limit",
-            "excluded_models",
-            "merge_exclusion_lists",
-            "excluded_mcp_servers",
-            "merge_mcp_server_exclusion_lists",
         ]
 
 
@@ -356,9 +294,193 @@ class HasLimitSetFilter(admin.SimpleListFilter):
         return queryset
 
 
+RULE_ORDER = ("token", "user", "team", "org")
+"""Rule subjects in the order access checks reach them: a token reaches its user's or its
+team's rules, never both."""
+
+SUBJECT_TYPE_LABELS = {
+    "token": "Token",
+    "user": "User",
+    "team": "Team (service-account tokens only)",
+    "org": "Org",
+}
+
+
+def _rule_order() -> Case:
+    return Case(
+        *(When(**{f"{field}__isnull": False}, then=i) for i, field in enumerate(RULE_ORDER)),
+        default=len(RULE_ORDER),
+    )
+
+
+class AccessRuleForm(forms.ModelForm):
+    """A rule names its subject with a type and one picker; JS shows the picker of that type,
+    and the other pickers' values are ignored."""
+
+    subject_type = forms.ChoiceField(
+        label="Applies to", choices=[("", "---------"), *SUBJECT_TYPE_LABELS.items()]
+    )
+
+    class Meta:
+        model = AccessRule
+        fields = ("subject_type", "org", "team", "user", "token", "effect")
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.initial["subject_type"] = self.instance.subject_field
+
+    def clean(self) -> dict[str, Any]:
+        cleaned = super().clean()
+        if subject_type := cleaned.get("subject_type"):
+            if cleaned.get(subject_type) is None:
+                label = SUBJECT_TYPE_LABELS[subject_type].split(" (")[0].lower()
+                self.add_error(subject_type, f"Choose the {label} this rule applies to.")
+            for field in SUBJECT_FIELDS:
+                if field != subject_type:
+                    cleaned[field] = None
+        return cleaned
+
+
+class AccessRuleFormSet(forms.BaseInlineFormSet):
+    def clean(self) -> None:
+        super().clean()
+        subjects = set()
+        for form in self.forms:
+            if not hasattr(form, "cleaned_data") or form.cleaned_data.get("DELETE"):
+                continue
+            for field in SUBJECT_FIELDS:
+                if (subject := form.cleaned_data.get(field)) is not None:
+                    # A form with errors may already report a saved rule for this subject.
+                    if (field, subject.pk) in subjects and not form.errors:
+                        form.add_error(field, f"This {field} already has a rule above.")
+                    subjects.add((field, subject.pk))
+
+
+class AccessRuleInline(admin.TabularInline):
+    """A resource's rules in the order they are checked, ending with the * rule."""
+
+    model = AccessRule
+    form = AccessRuleForm
+    formset = AccessRuleFormSet
+    extra = 0
+    autocomplete_fields = ("org", "team", "user", "token")
+    template = "admin/management/resource/rules_inline.html"
+    verbose_name = "rule"
+    verbose_name_plural = "Rules"
+
+    class Media:
+        js = ("js/admin_access_rules.js",)
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs) -> forms.Field | None:
+        field = super().formfield_for_dbfield(db_field, request, **kwargs)
+        # The edit/add/view icons beside each picker open other admin pages; leave them out.
+        if field is not None and isinstance(field.widget, RelatedFieldWidgetWrapper):
+            field.widget.can_add_related = False
+            field.widget.can_change_related = False
+            field.widget.can_view_related = False
+        return field
+
+    def get_queryset(self, request) -> QuerySet:
+        return (
+            super()
+            .get_queryset(request)
+            .select_related(*SUBJECT_LABEL_RELATIONS)
+            .order_by(_rule_order(), "token__name", "user__email", "team__name", "org__name")
+        )
+
+
+class ResourceChoiceField(forms.ModelChoiceField):
+    def label_from_instance(self, obj: Resource) -> str:
+        if not obj.in_config:
+            return f"{obj.name} (missing from connection files)"
+        if not obj.approved:
+            return f"{obj.name} (awaiting approval)"
+        return obj.name
+
+
+class SubjectAccessRuleFormSet(forms.BaseInlineFormSet):
+    def clean(self) -> None:
+        super().clean()
+        resources = set()
+        for form in self.forms:
+            if not hasattr(form, "cleaned_data") or form.cleaned_data.get("DELETE"):
+                continue
+            if (resource := form.cleaned_data.get("resource")) is not None:
+                if resource.pk in resources and not form.errors:
+                    form.add_error("resource", "This resource already has a rule above.")
+                resources.add(resource.pk)
+
+
+class SubjectAccessRuleInline(admin.TabularInline):
+    """The rules naming one org, team, user or token for one kind of resource."""
+
+    model = AccessRule
+    formset = SubjectAccessRuleFormSet
+    fields = ("resource", "effect")
+    extra = 0
+    classes = ("aq-subject-rules",)
+    kind: ResourceKind
+
+    class Media:
+        js = ("js/admin_access_rules.js",)
+
+    def get_queryset(self, request) -> QuerySet:
+        return (
+            super()
+            .get_queryset(request)
+            .filter(resource__kind=self.kind)
+            .select_related("resource")
+            .order_by("resource__name")
+        )
+
+    def get_formset(self, request, obj=None, **kwargs) -> type[forms.BaseInlineFormSet]:
+        formset = super().get_formset(request, obj, **kwargs)
+        # Both kinds' tables edit the same rules, so each needs its own form prefix.
+        prefix = f"{self.kind}_access_rules"
+        return type(
+            formset.__name__, (formset,), {"get_default_prefix": classmethod(lambda cls: prefix)}
+        )
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs) -> forms.Field | None:
+        if db_field.name == "resource":
+            kwargs["form_class"] = ResourceChoiceField
+            kwargs["queryset"] = Resource.objects.filter(kind=self.kind).order_by("name")
+            kwargs["label"] = self.kind.label
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+
+def subject_rule_inlines(subject: str, note: str = "") -> list[type[SubjectAccessRuleInline]]:
+    """A model rules table and an MCP server rules table for one subject type."""
+    return [
+        type(
+            f"{subject.capitalize()}{kind.name.title().replace('_', '')}AccessRuleInline",
+            (SubjectAccessRuleInline,),
+            {
+                "fk_name": subject,
+                "kind": kind,
+                "verbose_name": f"{kind.label} rule",
+                "verbose_name_plural": f"{kind.label} access rules{note}",
+            },
+        )
+        for kind in ResourceKind
+    ]
+
+
+class AccessRuleInlinesMixin:
+    """Adds the rules tables on change pages: a rule needs its subject saved first."""
+
+    access_rule_inlines: ClassVar[list[type[SubjectAccessRuleInline]]]
+
+    def get_inlines(self, request, obj) -> list:
+        inlines = list(super().get_inlines(request, obj))  # type: ignore[misc]
+        return [*inlines, *self.access_rule_inlines] if obj is not None else inlines
+
+
 # Define a new User admin
-class UserAdmin(BaseUserAdmin):
+class UserAdmin(AccessRuleInlinesMixin, BaseUserAdmin):
     inlines: ClassVar[tuple] = (ProfileInline,)
+    access_rule_inlines = subject_rule_inlines("user", " (personal tokens and the website)")
     list_display: ClassVar[tuple] = (
         "email",
         "is_staff",
@@ -405,8 +527,8 @@ class TeamMembershipInline(admin.TabularInline):
     readonly_fields = ("date_added",)  # Make date_joined read-only as it's auto-set
 
 
-class TeamAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
-    class Meta(ExcludedModelsAdminForm.Meta):
+class TeamAdminForm(forms.ModelForm):
+    class Meta:
         model = Team
         fields: ClassVar[list[str]] = [
             "name",
@@ -418,10 +540,6 @@ class TeamAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
             "hourly_limit_multiplier",
             "daily_limit_multiplier",
             "concurrent_requests_limit",
-            "excluded_models",
-            "merge_exclusion_lists",
-            "excluded_mcp_servers",
-            "merge_mcp_server_exclusion_lists",
         ]
 
     def __init__(self, *args, **kwargs):
@@ -430,7 +548,8 @@ class TeamAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
 
 # Customize Team Admin
 @admin.register(Team)
-class TeamAdmin(admin.ModelAdmin):
+class TeamAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
+    access_rule_inlines = subject_rule_inlines("team", " (service-account tokens only)")
     list_display: ClassVar[tuple] = (
         "name",
         "org_link",
@@ -459,17 +578,6 @@ class TeamAdmin(admin.ModelAdmin):
                     "hourly_limit_multiplier",
                     "daily_limit_multiplier",
                     "concurrent_requests_limit",
-                )
-            },
-        ),
-        (
-            "Exclusions",
-            {
-                "fields": (
-                    "excluded_models",
-                    "merge_exclusion_lists",
-                    "excluded_mcp_servers",
-                    "merge_mcp_server_exclusion_lists",
                 )
             },
         ),
@@ -529,17 +637,6 @@ class TeamAdmin(admin.ModelAdmin):
                     },
                 ),
                 (
-                    "Exclusions",
-                    {
-                        "fields": (
-                            "excluded_models",
-                            "merge_exclusion_lists",
-                            "excluded_mcp_servers",
-                            "merge_mcp_server_exclusion_lists",
-                        )
-                    },
-                ),
-                (
                     "OAuth Management",
                     {
                         "fields": ("oauth_group_name", "managed_by_oauth_display"),
@@ -550,13 +647,15 @@ class TeamAdmin(admin.ModelAdmin):
         return super().get_fieldsets(request, obj)
 
     def get_inline_instances(self, request, obj=None) -> list:
+        inlines = super().get_inline_instances(request, obj)
         if obj and obj.managed_by_oauth:
-            return []
-        return super().get_inline_instances(request, obj)
+            # OAuth sync manages the members; access rules stay editable.
+            return [i for i in inlines if not isinstance(i, TeamMembershipInline)]
+        return inlines
 
 
-class OrgAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
-    class Meta(ExcludedModelsAdminForm.Meta):
+class OrgAdminForm(forms.ModelForm):
+    class Meta:
         model = Org
         fields: ClassVar[list[str]] = [
             "name",
@@ -566,10 +665,6 @@ class OrgAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
             "hourly_limit_multiplier",
             "daily_limit_multiplier",
             "concurrent_requests_limit",
-            "excluded_models",
-            "merge_exclusion_lists",
-            "excluded_mcp_servers",
-            "merge_mcp_server_exclusion_lists",
         ]
 
     def __init__(self, *args, **kwargs):
@@ -577,13 +672,15 @@ class OrgAdminForm(ExcludedModelsAdminForm, ExcludedMCPServersAdminForm):
 
 
 @admin.register(Org)
-class OrgAdmin(admin.ModelAdmin):
+class OrgAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
+    access_rule_inlines = subject_rule_inlines("org")
     list_display = (
         "name",
         "requests_per_minute",
         "input_tokens_per_minute",
         "output_tokens_per_minute",
     )
+    search_fields = ("name",)
     form = OrgAdminForm
 
 
@@ -637,7 +734,8 @@ class TokenAdminForm(forms.ModelForm):
 
 
 @admin.register(Token)
-class TokenAdmin(admin.ModelAdmin):
+class TokenAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
+    access_rule_inlines = subject_rule_inlines("token")
     list_display: ClassVar[tuple] = (
         "name",
         "expires_at",
@@ -654,7 +752,9 @@ class TokenAdmin(admin.ModelAdmin):
         "service_account__team__org",
     ]
     list_filter: ClassVar[list] = ["service_account__team__name"]
+    search_fields: ClassVar[tuple] = ("name", "user__email", "service_account__name")
     form = TokenAdminForm
+    change_form_template = "admin/management/token/change_form.html"
     fieldsets: ClassVar[tuple] = (
         (None, {"fields": ("name", "user", "service_account", "expires_at")}),
         (
@@ -671,6 +771,37 @@ class TokenAdmin(admin.ModelAdmin):
             },
         ),
     )
+
+    def get_urls(self) -> list[URLPattern]:
+        custom_urls = [
+            path(
+                "<path:object_id>/access/",
+                self.admin_site.admin_view(self.access_view),
+                name=f"{self.opts.app_label}_{self.opts.model_name}_access",
+            )
+        ]
+        return custom_urls + super().get_urls()
+
+    def access_view(self, request, object_id: str) -> HttpResponse:
+        """Explain which models and MCP servers the token may use, and why."""
+        token = self.get_object(request, object_id)
+        if token is None:
+            return self._get_obj_does_not_exist_redirect(request, self.opts, object_id)
+        if not self.has_view_or_change_permission(request, token):
+            raise PermissionDenied
+        decisions = resource_access(token)
+        context = {
+            **self.admin_site.each_context(request),
+            "title": f"Model and MCP server access for {token}",
+            "opts": self.opts,
+            "original": token,
+            "sections": [
+                (kind.label + "s", [d for d in decisions if d.resource.kind == kind])
+                for kind in ResourceKind
+            ],
+        }
+        request.current_app = self.admin_site.name
+        return TemplateResponse(request, "admin/management/token/access.html", context)
 
     def changelist_view(self, request, extra_context=None) -> HttpResponse:
         # Stash the request so list_display methods can lazily build a single
@@ -746,6 +877,75 @@ class TokenAdmin(admin.ModelAdmin):
         return format_html('<a href="{}">{}</a>', link, obj.user.email)
 
     user_link.short_description = "User"
+
+
+@admin.action(description="Approve selected resources")
+def approve(modeladmin, request, queryset: QuerySet[Resource]) -> None:
+    count = queryset.update(approved=True)
+    modeladmin.message_user(request, f"Approved {count} resource(s).", messages.SUCCESS)
+
+
+@admin.action(description="Revoke approval of selected resources")
+def revoke_approval(modeladmin, request, queryset: QuerySet[Resource]) -> None:
+    count = queryset.update(approved=False)
+    modeladmin.message_user(request, f"Revoked approval of {count} resource(s).", messages.SUCCESS)
+
+
+class ResourceAdmin(admin.ModelAdmin):
+    """Approval and access rules of resources created by the startup sync."""
+
+    list_display: ClassVar[tuple] = ("name", "config_id", "status", "rule_summary")
+    list_filter: ClassVar[tuple] = ("approved", "in_config", "default_effect")
+    search_fields: ClassVar[tuple] = ("name", "config_id")
+    actions: ClassVar[list] = [approve, revoke_approval]
+    readonly_fields: ClassVar[tuple] = ("name", "config_id", "status")
+    fieldsets: ClassVar[tuple] = ((None, {"fields": ("name", "config_id", "status", "approved")}),)
+    inlines: ClassVar[list] = [AccessRuleInline]
+    kind: ResourceKind
+
+    def get_form(self, request, obj=None, change=False, **kwargs) -> type[forms.ModelForm]:
+        # The rules table shows the * rule as its last row.
+        kwargs["fields"] = ("approved", "default_effect")
+        return super().get_form(request, obj, change, **kwargs)
+
+    def get_queryset(self, request) -> QuerySet:
+        return (
+            super()
+            .get_queryset(request)
+            .filter(kind=self.kind)
+            .prefetch_related(*(f"rules__{relation}" for relation in SUBJECT_LABEL_RELATIONS))
+        )
+
+    def has_add_permission(self, request) -> bool:
+        return False
+
+    @admin.display(description="Status")
+    def status(self, obj: Resource) -> str:
+        if not obj.in_config:
+            return "Missing from connection files"
+        if not obj.approved:
+            return "Awaiting approval"
+        return "Available"
+
+    @admin.display(description="Rules")
+    def rule_summary(self, obj: Resource) -> str:
+        order = {field: index for index, field in enumerate(RULE_ORDER)}
+        rules = sorted(
+            obj.rules.all(), key=lambda r: (order.get(r.subject_field, len(order)), r.subject_label)
+        )
+        return "; ".join(
+            [*(f"{r.effect} {r.subject_label}" for r in rules), f"* {obj.default_effect}"]
+        )
+
+
+@admin.register(ModelResource)
+class ModelResourceAdmin(ResourceAdmin):
+    kind = ResourceKind.MODEL
+
+
+@admin.register(MCPServerResource)
+class MCPServerResourceAdmin(ResourceAdmin):
+    kind = ResourceKind.MCP_SERVER
 
 
 @admin.register(FileObject)

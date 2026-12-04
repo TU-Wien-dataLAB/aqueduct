@@ -15,7 +15,7 @@ from django.urls import reverse
 from gateway.config import get_router, get_router_config
 from gateway.tests.utils import _build_chat_headers
 from gateway.tests.utils.base import INTEGRATION_TEST_BACKEND, GatewayIntegrationTestCase
-from management.models import Request, Token
+from management.models import AccessEffect, AccessRule, Request, Resource, ResourceKind, Token
 
 
 @contextmanager
@@ -79,9 +79,13 @@ class PublicModelLimitTests(GatewayIntegrationTestCase):
         self.assertEqual(rejected.model, "text-embedding-ada-002")
         self.assertEqual(rejected.path, self.url)
 
-    def test_excluded_tokens_cannot_consume_a_public_model_budget(self):
+    def test_denied_tokens_cannot_consume_a_public_model_budget(self):
         other_token, _ = self.create_new_user()
-        Token.objects.get(pk=1).user.profile.add_excluded_model("text-embedding-ada-002")
+        AccessRule.objects.create(
+            resource=Resource.objects.get(kind=ResourceKind.MODEL, name="text-embedding-ada-002"),
+            effect=AccessEffect.DENY,
+            token=Token.objects.get(pk=1),
+        )
         self.assertEqual(self.post_embedding("embed").status_code, 404)
         self.assertEqual(
             self.post_embedding(
@@ -132,6 +136,10 @@ class PublicModelLimitTests(GatewayIntegrationTestCase):
         config = deepcopy(get_router_config())
         for model in config["model_list"]:
             model["model_info"]["id"] = f"private-{model['model_name']}"
+            # The model's id is its stable resource ID, so its access record moves along.
+            Resource.objects.filter(kind=ResourceKind.MODEL, config_id=model["model_name"]).update(
+                config_id=f"private-{model['model_name']}"
+            )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "router.json"
             path.write_text(json.dumps(config))
@@ -154,56 +162,6 @@ class PublicModelLimitTests(GatewayIntegrationTestCase):
                                 content_type="application/json",
                             )
                             self.assertEqual(response.status_code, expected)
-
-    @model_rpm_limits({"gpt-4.1-nano": 1})
-    def test_multi_deployment_responses_stay_pinned_and_share_the_public_budget(self):
-        config = deepcopy(get_router_config())
-        original = next(
-            model for model in config["model_list"] if model["model_name"] == "gpt-4.1-nano"
-        )
-        original["model_info"]["id"] = "first-backend"
-        second = deepcopy(original)
-        second["model_info"]["id"] = "second-backend"
-        second["model_info"].pop("aliases", None)
-        config["model_list"].append(second)
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "router.json"
-            path.write_text(json.dumps(config))
-            with override_settings(LITELLM_ROUTER_CONFIG_FILE_PATH=path):
-                for loader in (get_router, get_router_config):
-                    loader.cache_clear()
-                    self.addCleanup(loader.cache_clear)
-                with patch(
-                    "litellm.Router.get_available_deployment",
-                    side_effect=AssertionError(
-                        "Direct Responses operations must not reselect a backend"
-                    ),
-                ) as select:
-                    url = reverse("gateway:v1_responses")
-
-                    def create(model):
-                        return self.client.post(
-                            url,
-                            data=json.dumps({"model": model, "input": "Hello"}),
-                            headers=self.headers,
-                            content_type="application/json",
-                        )
-
-                    # Preserve the direct SDK's explicit-ID contract for ambiguous names.
-                    self.assertEqual(create("gpt-4.1-nano").status_code, 404)
-                    cache.clear()
-                    response = create("first-backend")
-                    self.assertEqual(response.status_code, 200)
-                    response_url = reverse(
-                        "gateway:v1_response", kwargs={"response_id": response.json()["id"]}
-                    )
-                    self.assertEqual(
-                        self.client.get(response_url, headers=self.headers).status_code, 200
-                    )
-                    for name in ("gpt-4.1-nano", "main", "second-backend"):
-                        with self.subTest(model=name):
-                            self.assertEqual(create(name).status_code, 429)
-                    select.assert_not_called()
 
     async def test_speech_and_streaming_chat_have_independent_model_budgets(self):
         self.enterContext(model_rpm_limits({"gpt-4o-mini-tts": 1, "gpt-4.1-nano": 1}))

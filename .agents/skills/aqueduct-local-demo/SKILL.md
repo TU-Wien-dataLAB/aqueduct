@@ -27,7 +27,7 @@ MAX_ACCESS_KEY_EXPIRATION_DAYS=7 <skill-directory>/scripts/start.sh
 
 Use `WEB_PORT` and `DEX_PORT` to override the script's default ports. Set `DEMO_CHECKOUT` to another checkout's path, such as another worktree, to run that checkout with these scripts; pass the same value to `stop.sh`.
 
-Feature settings are inherited. The demo owns its database, Django settings module, debug mode, OIDC endpoints and credentials, and user roles. `SECRET_KEY`, `ALLOWED_HOSTS`, and `LITELLM_ROUTER_CONFIG_FILE_PATH` accept overrides with local-demo defaults; the seeded requests use the models of that router config. SQLite is always used, even when the caller normally uses PostgreSQL. Caches and task queues are in-memory; background jobs are not processed and existing Redis/Celery services are untouched.
+Feature settings are inherited. The demo owns its database, Django settings module, debug mode, OIDC endpoints and credentials, and user roles. `SECRET_KEY`, `ALLOWED_HOSTS`, and `LITELLM_ROUTER_CONFIG_FILE_PATH` accept overrides with local-demo defaults; the seeded requests use the models of that router config. The script syncs its models and MCP servers; approve them in the Django admin (**Models**, **MCP servers**) before they appear. SQLite is always used, even when the caller normally uses PostgreSQL. Caches and task queues are in-memory; background jobs are not processed and existing Redis/Celery services are untouched.
 
 ## Test data
 

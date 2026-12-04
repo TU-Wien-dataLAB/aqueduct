@@ -1,11 +1,13 @@
 import re
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import yaml
 from django.urls import reverse
 
 from gateway.tests.utils.base import ROUTER_CONFIG_PATH
-from management.tests.helpers import RoleWorld
+from management.models import AccessEffect, AccessRule, Resource, ResourceKind
+from management.tests.helpers import RoleWorld, approve_configured_resources
 
 EXAMPLE_NAMES = [
     raw["model_name"] for raw in yaml.safe_load(ROUTER_CONFIG_PATH.read_text())["model_list"]
@@ -40,15 +42,35 @@ def selected(response) -> str:
     return re.search(r'<h2 id="model-detail-name"[^>]*>([^<]+)</h2>', response.content.decode())[1]
 
 
+@contextmanager
+def router_config(config: dict):
+    """Serve this router config, with an approved access record for each model."""
+    for model in config["model_list"]:
+        name = model["model_name"]
+        model.setdefault("model_info", {}).setdefault("id", name)
+        Resource.objects.update_or_create(
+            kind=ResourceKind.MODEL, config_id=name, defaults={"name": name, "approved": True}
+        )
+    with (
+        patch("gateway.config.get_router_config", return_value=config),
+        patch("management.views.models.get_router_config", return_value=config),
+    ):
+        yield
+
+
 class ModelsPageTest(RoleWorld):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        approve_configured_resources()
+
     def page(self, user=None, **params):
         response = self.as_user(user or self.member).get(reverse("models"), params)
         self.assertEqual(response.status_code, 200)
         return response
 
     def page_with(self, entries, user=None, **params):
-        config = {"model_list": entries}
-        with patch("management.views.models.get_router_config", return_value=config):
+        with router_config({"model_list": entries}):
             return self.page(user, **params)
 
     def test_lists_every_model_and_selects_the_first(self):
@@ -154,7 +176,7 @@ class ModelsPageTest(RoleWorld):
 
     def test_router_default_counts_as_parallel_requests(self):
         config = {"model_list": [{"model_name": "m"}], "default_max_parallel_requests": 7}
-        with patch("management.views.models.get_router_config", return_value=config):
+        with router_config(config):
             response = self.page()
         self.assertContains(response, "Parallel requests")
 
@@ -173,10 +195,6 @@ class ModelsPageTest(RoleWorld):
         self.assertNotContains(unsafe, "Model card")
         self.assertNotContains(unsafe, 'href="javascript:')
 
-    def test_a_repeated_model_name_is_listed_once(self):
-        entries = [{"model_name": "twice"}, {"model_name": "twice"}]
-        self.assertEqual(rows(self.page_with(entries)), ["twice"])
-
     def test_served_model_shows_only_to_org_admins_and_admins(self):
         for user, shown in ((self.member, False), (self.org_admin, True), (self.admin, True)):
             with self.subTest(user=user.username):
@@ -185,3 +203,52 @@ class ModelsPageTest(RoleWorld):
 
     def test_no_models_configured(self):
         self.assertContains(self.page_with([]), "No models available")
+
+    def test_lists_only_models_available_to_the_user(self):
+        entries = [
+            {"model_name": name}
+            for name in ("open-model", "org-denied", "user-allowed", "team-allowed", "unapproved")
+        ]
+        with router_config({"model_list": entries}):
+            Resource.objects.filter(name="unapproved").update(approved=False)
+            for name in ("org-denied", "user-allowed", "team-allowed"):
+                AccessRule.objects.create(
+                    resource=Resource.objects.get(name=name), effect=AccessEffect.DENY, org=self.org
+                )
+            AccessRule.objects.create(
+                resource=Resource.objects.get(name="user-allowed"),
+                effect=AccessEffect.ALLOW,
+                user=self.member,
+            )
+            # Team rules apply to service-account keys, not to people on the website.
+            AccessRule.objects.create(
+                resource=Resource.objects.get(name="team-allowed"),
+                effect=AccessEffect.ALLOW,
+                team=self.team,
+            )
+            listed = self.page()
+            deep_link = self.page(model="org-denied")
+        self.assertEqual(rows(listed), ["open-model", "user-allowed"])
+        self.assertEqual(selected(deep_link), "open-model")
+        self.assertNotContains(deep_link, "org-denied")
+
+
+class MCPServersPageTest(RoleWorld):
+    def test_lists_only_servers_available_to_the_user(self):
+        hidden = Resource.objects.create(
+            kind=ResourceKind.MCP_SERVER, config_id="hidden", name="hidden", approved=True
+        )
+        Resource.objects.create(
+            kind=ResourceKind.MCP_SERVER, config_id="shown", name="shown", approved=True
+        )
+        AccessRule.objects.create(resource=hidden, effect=AccessEffect.DENY, org=self.org)
+        servers = {
+            name: {"id": name, "type": "streamable-http", "url": f"http://{name}/mcp"}
+            for name in ("shown", "hidden", "unsynced")
+        }
+
+        with patch("gateway.config.get_mcp_config", return_value=servers):
+            response = self.as_user(self.member).get(reverse("mcp_servers"))
+
+        self.assertEqual(list(response.context["mcp_servers"]), ["shown"])
+        self.assertNotContains(response, "http://testserver/mcp-servers/hidden/mcp")

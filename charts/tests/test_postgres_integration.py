@@ -56,7 +56,10 @@ def contender(url, events, release, behavior):
         if behavior in ("timeout", "long"):
             module.LOCK_TIMEOUT = "200ms"
 
-        def run(*args, **kwargs):
+        def run(name, *args, **kwargs):
+            if name == "sync_resources":
+                # Needs the Aqueduct apps; the Django test suite covers the sync itself.
+                return
             events.put(("locked", behavior, ""))
             if behavior == "hold" and not release.wait(20):
                 raise RuntimeError("test release timed out")
@@ -65,7 +68,7 @@ def contender(url, events, release, behavior):
                 with connection.cursor() as cursor:
                     cursor.execute("SELECT pg_advisory_lock(%s)", [OTHER_LOCK])
             output = io.StringIO()
-            call_command(*args, stdout=output, **kwargs)
+            call_command(name, *args, stdout=output, **kwargs)
             events.put(("output", behavior, output.getvalue()))
 
         module.call_command = run

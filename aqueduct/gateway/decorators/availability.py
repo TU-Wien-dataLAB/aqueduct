@@ -7,6 +7,7 @@ from django.core.handlers.asgi import ASGIRequest
 
 from gateway.decorators.types import AsyncView, ViewResult
 from gateway.response_error import error_response
+from management.resource_access import model_blocked
 
 if TYPE_CHECKING:
     from management.models import Token
@@ -29,7 +30,7 @@ def check_model_availability(view_func: AsyncView) -> AsyncView:
         model: str | None = body.get("model", None)
         if not model:
             return await view_func(request, *args, **kwargs)
-        if await sync_to_async(token.model_excluded)(model):
+        if await sync_to_async(model_blocked)(token, model):
             log.error("Model not found - %s", model)
             return error_response("Model not found!", status=404)
         return await view_func(request, *args, **kwargs)

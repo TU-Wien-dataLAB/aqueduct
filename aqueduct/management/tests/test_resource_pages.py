@@ -7,7 +7,7 @@ from django.urls import reverse
 
 from gateway.tests.utils.test_runner import get_shared_mock_server
 from management.models import Batch, FileObject, Token, VectorStore
-from management.tests.helpers import RoleWorld, join, make_user
+from management.tests.helpers import RoleWorld, approve_configured_resources, join, make_user
 from mock_api.mock_configs import MockConfig
 
 NOW = int(time.time())
@@ -161,6 +161,7 @@ class VectorStoresAndMCPTest(ResourcePagesTestBase):
 
     @override_settings(MCP_CONFIG_FILE_PATH=Path(settings.BASE_DIR).parent / "test-mcp.json")
     def test_mcp_servers_show_url_and_client_configuration(self):
+        approve_configured_resources()
         page = self.as_user(self.solo).get(reverse("mcp_servers"))
         self.assertTrue(page.context["mcp_servers"])
         for name in page.context["mcp_servers"]:

@@ -12,6 +12,7 @@
 ## Seeding Dev Data
 - Use `cd aqueduct && uv run python manage.py shell` to insert records via the Django ORM (e.g. `Model.objects.bulk_create(...)`)
 - Inserted data must satisfy the same constraints the views enforce: for example, `Request.model` values must appear in `model_list` of the router config referenced by `LITELLM_ROUTER_CONFIG_FILE_PATH` (check `.env`), and FK-based org/team/token scoping must match the viewer's permissions
+- Models and MCP servers are usable and listed only with an approved `Resource` record: run `manage.py sync_resources`, then approve them in the admin or with `Resource.objects.update(approved=True)`
 
 ## Build/Lint/Test Commands
 - **Run tests**: `cd aqueduct && uv run python manage.py test` or `cd aqueduct && uv run python manage.py test <app_name>.tests.<TestClass>` (run full suite before finishing major/cross-cutting work)

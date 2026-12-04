@@ -163,8 +163,7 @@ The Teams admin view shows OAuth management status:
 - **Help text** - OAuth-managed teams display a notice explaining how to update team names via the
   sync command
 
-Rate limits, descriptions, and exclusions remain editable for OAuth-managed
-teams.
+Rate limits and descriptions remain editable for OAuth-managed teams.
 
 ### Syncing Team Names
 
@@ -220,7 +219,10 @@ main UI and must be configured through the Django Admin interface.
 
 There are certain limits configured per-model. These settings live in the router
 config file (the YAML referenced by `LITELLM_ROUTER_CONFIG_FILE_PATH`), under each
-model's `model_info`:
+model's `model_info`. Each model is configured once, with a required, unique
+`model_info.id`: its stable ID, linking it to its approval and access rules (see
+[Model and MCP Server Access](#model-and-mcp-server-access)). Keep the ID when
+renaming the model.
 
 - **`request_limit_multiplier`** — how expensive a request to this model is against
   the token's request limit. The default is `1.0`, so each request uses one unit of
@@ -247,83 +249,84 @@ model's `model_info`:
   This limit is shared by all requests to the same model, including across aliases
   and tokens.
 
-## Excluding Models
+## Model and MCP Server Access
 
-To exclude models for Orgs, Teams or specific UserProfiles, select the models to
-be excluded in the detail view admin interface of the specific entity. Excluded
-models are not available in any endpoints (returns 404) and are filtered from
-the model list.
+Every model and MCP server in the connection files has an access record in the
+Admin Panel, under **Models** and **MCP servers**. The connection files define how
+to reach a resource; the record holds whether it is approved and who may use it.
 
-![Exclude Models](../assets/user_guide/exclude_models.png)
+### Approving resources
 
-### Merge Exclusion Lists
+The [startup sync](../deployment.md#resource-sync) creates a record for each
+model and MCP server it finds. New resources, including every resource on the
+first import, are **not approved**: nobody can use or see them until an admin
+approves them, either by ticking **Approved** on the record or with the
+**Approve selected resources** action in the list. **Revoke approval** blocks a
+resource for everyone without losing its rules.
 
-The `merge_exclusion_lists` field determines how exclusion lists are built
-across the User, Team, Org, and global settings levels. When
-`merge_exclusion_lists` is enabled, the exclusion list for an entity is
-constructed by merging its own list with those from higher levels—moving
-upward through Org and finally the global settings. If `merge_exclusion_lists`
-is disabled at any level, merging stops there, and higher-level exclusions
-(including global) are not included.
+The **Status** column shows whether each resource is *Available*, *Awaiting
+approval*, or *Missing from connection files*. A missing resource is unavailable
+but keeps its approval and rules; they apply again when a model or MCP server
+with the same ID returns.
 
-**Example:**  
-Suppose a User has an exclusion list `["A", "B"]` and
-`merge_exclusion_lists=True`; their Org has `["C"]` with
-`merge_exclusion_lists=False`; and the global exclusion list is `["D"]`. The
-effective exclusion list for the User would be `["A", "B", "C"]`—the Org's
-`merge_exclusion_lists=False` means the global settings are ignored.
+### Allow and deny rules
 
-This system provides fine-grained control over how and where model exclusions
-are inherited.
+Each resource has one **Everyone (\*)** rule, `allow` by default, and any number
+of explicit rules that allow or deny one org, team, user or token. To restrict
+a resource to a few groups, set **Everyone (\*)** to `deny` and add `allow` rules
+for them; to block a few groups, keep `allow` and add `deny` rules.
 
-## Excluding MCP Servers
+The first matching rule wins, from the most specific subject to the broadest:
 
-Similar to model exclusions, you can exclude specific MCP servers for
-Organizations, Teams, or UserProfiles through the admin interface. This prevents
-users from accessing certain MCP servers while allowing access to others.
+- **Personal tokens:** token → user → org → \*
+- **Service-account tokens:** token → team → org → \*
+- **Website lists** (Models and MCP Servers pages): user → org → \*
 
-To exclude MCP servers:
+For example, a model can be denied for an org and allowed for one of its
+teams: that team's service accounts can use it, while other members of the
+org cannot. Team rules do not apply to personal tokens, and user rules do not
+apply to service-account tokens.
 
-1. Navigate to the Org, Team, or UserProfile detail view in the Django Admin
-2. In the "Excluded MCP Servers" section, select the servers you want to exclude
-3. Save the changes
+Unapproved and missing resources are blocked regardless of rules. Blocked
+resources are hidden from model and MCP server lists, and direct API requests
+for them return 404. Changes apply to the next request; running requests
+continue.
 
-When an MCP server is excluded:
+### Editing rules
 
-- Requests to that server return a 404 error
-- The server is effectively unavailable to users in that scope
+Rules can be edited from either side; both pages show the same rules:
 
-### MCP Server Exclusion Hierarchy
+- **On a model or MCP server:** the **Rules** table lists its rules in the order
+  they are checked, token rules first, and ends with **Everyone (\*)**. To add a
+  rule, click **Add another rule**, choose what it **Applies to** (token, user,
+  team or org), pick that token, user, team or org, and choose **Allow** or
+  **Deny**.
+- **On an org, team, user or token:** the **Model access rules** and **MCP
+  server access rules** tables list the rules for it. To add one, pick the model
+  or MCP server in its table and choose **Allow** or **Deny**. The lists mark
+  models and MCP servers that are awaiting approval or missing from the
+  connection files. The tables appear once the org, team, user or token is saved.
 
-MCP server exclusions follow the same hierarchical pattern as model exclusions:
+Each org, team, user or token has at most one rule per resource.
 
-- **For User Tokens**: UserProfile → Org → Global Settings
-- **For Service Account Tokens**: Team → Org → Global Settings
+The **Rules** column of the **Models** and **MCP servers** lists summarizes each
+resource's rules in the order they are checked, for example
+`deny user someone@example.com; allow org E060; * deny`.
 
-The `merge_mcp_server_exclusion_lists` field works identically to
-`merge_exclusion_lists`:
+### Checking a token's access
 
-- When enabled (default), the exclusion list includes servers from the current level plus all higher
-  levels
-- When disabled, only the current level's exclusions apply, stopping the upward merge
-
-**Example:**  
-A Team excludes `["server-a"]` with merge enabled; its Org excludes
-`["server-b"]` with merge disabled; global settings exclude `["server-c"]`.
-Service accounts in that Team would have an effective exclusion list of
-`["server-a", "server-b"]`—the Org's merge disabled prevents the global
-`server-c` from being included.
-
-You can configure the global default MCP server exclusion list in `settings.py`
-using the `AQUEDUCT_DEFAULT_MCP_SERVER_EXCLUSION_LIST` setting (defaults to an
-empty list).
+Open a token in the Admin Panel and click **Check model & MCP access**. The page
+lists every model and MCP server with whether the token can use it and why:
+the rule that decided, or the reason the resource is unavailable.
 
 ## MCP Server Configuration
 
 MCP servers are configured through a JSON file referenced in `settings.py` via
-`MCP_CONFIG_FILE_PATH` (defaults to "mcp.json"). Each server configuration
-includes:
+`MCP_CONFIG_FILE_PATH` (defaults to "mcp.json"). If the file does not exist, no
+MCP servers are configured. Each server configuration includes:
 
+- **id**: Required, unique stable ID linking the server to its approval and access
+  rules. Keep it when renaming the server.
 - **type**: Transport type (e.g., "streamable-http")
 - **url**: Server endpoint URL
 - **description**: Server description
@@ -335,6 +338,7 @@ includes:
 {
   "mcpServers": {
     "test-server": {
+      "id": "test-server",
       "type": "streamable-http",
       "url": "http://localhost:3001/mcp",
       "description": "For Streamable HTTP connections",

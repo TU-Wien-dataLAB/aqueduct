@@ -196,9 +196,6 @@ REQUEST_RETENTION_SCHEDULE = os.environ.get("REQUEST_RETENTION_SCHEDULE", "0 4 *
 
 LITELLM_ROUTER_CONFIG_FILE_PATH = os.environ.get("LITELLM_ROUTER_CONFIG_FILE_PATH")
 
-AQUEDUCT_DEFAULT_MODEL_EXCLUSION_LIST: list[str] = []
-AQUEDUCT_DEFAULT_MCP_SERVER_EXCLUSION_LIST: list[str] = []
-
 # Rate limiting (cache-backed minute/hour/day buckets; see gateway/rate_limiting.py)
 AQUEDUCT_RATE_LIMIT_ENABLED = os.getenv("AQUEDUCT_RATE_LIMIT_ENABLED", "True").lower() == "true"
 AQUEDUCT_RATE_LIMIT_LOCK_TTL_SECONDS = int(os.getenv("AQUEDUCT_RATE_LIMIT_LOCK_TTL_SECONDS", "5"))

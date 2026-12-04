@@ -30,7 +30,17 @@ class MigrationEntrypointTests(unittest.TestCase):
             call.cursor.execute("SELECT pg_advisory_lock(%s)", [migration.LOCK_KEY]),
             call.cursor.execute("RESET lock_timeout"),
             call.command("migrate", interactive=False, database="default"),
+            call.command("sync_resources"),
         ])
+
+    def test_failed_resource_sync_blocks_startup(self):
+        def command(name, **kwargs):
+            if name == "sync_resources":
+                raise RuntimeError("Model 'nano' needs a non-empty string model_info.id")
+
+        with (patch.object(migration, "call_command", side_effect=command),
+              self.assertRaisesRegex(RuntimeError, "model_info.id")):
+            migration.migrate(self.connection)
 
     def test_invalid_configuration_prevents_database_access(self):
         self.config.get_router_config.side_effect = RuntimeError("invalid config")

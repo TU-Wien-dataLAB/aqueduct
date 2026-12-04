@@ -6,7 +6,9 @@ nav_order: 4
 
 # Models
 
-On the Models page, you can view the available models in a table.
+On the Models page, you can view the available models in a table. It shows the models you
+may use, based on the access rules for you and your org. A service account's keys can have
+different access, depending on rules for its team.
 
 ![Models Page](../assets/user_guide/models_page.png)
 

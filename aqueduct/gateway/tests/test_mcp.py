@@ -7,7 +7,8 @@ import json
 from unittest.mock import patch
 
 import httpx
-from asgiref.sync import async_to_sync, sync_to_async
+from asgiref.sync import async_to_sync
+from django.contrib.auth import get_user_model
 from django.test import override_settings
 from django.urls import reverse
 from mcp import MCPError
@@ -24,14 +25,26 @@ from mcp.types import (
     jsonrpc_message_adapter,
 )
 
+from gateway.config import get_mcp_config
 from gateway.tests.utils.base import GatewayIntegrationTestCase
 from gateway.tests.utils.mcp import TASKS_EXTENSION, MCPLiveServerTestCase
 from gateway.tests.utils.mcp_transport import upstream as _patch_client
-from management.models import Org, ServiceAccount, Team, Token, UserProfile
+from management.models import (
+    AccessEffect,
+    AccessRule,
+    Org,
+    Resource,
+    ResourceKind,
+    ServiceAccount,
+    Team,
+    Token,
+)
+
+User = get_user_model()
 
 MCP_SERVER = "test-server"
 MCP_URL = f"http://upstream.example/{MCP_SERVER}/mcp"
-MCP_CONFIG = {MCP_SERVER: {"type": "streamable-http", "url": MCP_URL}}
+MCP_CONFIG = {MCP_SERVER: {"id": MCP_SERVER, "type": "streamable-http", "url": MCP_URL}}
 
 # The 2026-07-28 required transport headers.
 MCP_HEADERS = {"Mcp-Method": "tools/call", "Mcp-Name": "echo", "MCP-Protocol-Version": "2026-07-28"}
@@ -540,16 +553,19 @@ class MCPLivePolicyTest(MCPLiveServerTestCase):
                 self.assertEqual(response.status_code, 405)
         await self.assert_requests_logged(0)
 
-    async def test_org_exclusion_is_enforced(self):
-        org = await Org.objects.aget(name="E060")
-        await sync_to_async(org.add_excluded_mcp_server)("test-server")
+    async def add_rule(self, effect, **subject):
+        resource = await Resource.objects.aget(kind=ResourceKind.MCP_SERVER, name="test-server")
+        await AccessRule.objects.acreate(resource=resource, effect=effect, **subject)
+
+    async def test_org_deny_rule_is_enforced(self):
+        await self.add_rule(AccessEffect.DENY, org=await Org.objects.aget(name="E060"))
         response, _payload = await self.rpc("server/discover")
         self.assertEqual(response.status_code, 404)
         await self.assert_requests_logged(0)
 
-    async def test_team_exclusion_is_enforced(self):
+    async def test_team_deny_rule_is_enforced_for_service_account_tokens(self):
         team = await Team.objects.aget(name="Whale")
-        await sync_to_async(team.add_excluded_mcp_server)("test-server")
+        await self.add_rule(AccessEffect.DENY, team=team)
         account = await ServiceAccount.objects.acreate(team=team, name="MCP test service account")
         token = await Token.objects.aget(key_hash=Token._hash_key("sk-123abc"))
         token.service_account = account
@@ -558,19 +574,9 @@ class MCPLivePolicyTest(MCPLiveServerTestCase):
         self.assertEqual(response.status_code, 404)
         await self.assert_requests_logged(0)
 
-    async def test_user_exclusion_is_enforced(self):
-        profile = await UserProfile.objects.aget(user__username="Me")
-        await sync_to_async(profile.add_excluded_mcp_server)("test-server")
-        response, _payload = await self.rpc("server/discover")
-        self.assertEqual(response.status_code, 404)
-        await self.assert_requests_logged(0)
-
-    async def test_user_can_disable_inherited_exclusions(self):
-        org = await Org.objects.aget(name="E060")
-        await sync_to_async(org.add_excluded_mcp_server)("test-server")
-        profile = await UserProfile.objects.aget(user__username="Me")
-        profile.merge_mcp_server_exclusion_lists = False
-        await profile.asave()
+    async def test_user_allow_overrides_org_deny(self):
+        await self.add_rule(AccessEffect.DENY, org=await Org.objects.aget(name="E060"))
+        await self.add_rule(AccessEffect.ALLOW, user=await User.objects.aget(username="Me"))
         response, _payload = await self.rpc("server/discover")
         self.assertEqual(response.status_code, 200)
         await self.assert_requests_logged(1)
@@ -583,7 +589,7 @@ class MCPRelayTest(GatewayIntegrationTestCase):
     def setUp(self):
         super().setUp()
         self.url = reverse("gateway:mcp_server", kwargs={"name": MCP_SERVER})
-        patcher = patch("gateway.views.mcp.get_mcp_config", return_value=MCP_CONFIG)
+        patcher = patch("gateway.config.get_mcp_config", return_value=MCP_CONFIG)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -728,7 +734,7 @@ class MCPNotFoundTest(GatewayIntegrationTestCase):
     @override_settings(MCP_ENABLE_DNS_REBINDING_PROTECTION=False)
     def test_nonexistent_server_returns_404(self):
         url = reverse("gateway:mcp_server", kwargs={"name": "ghost"})
-        with patch("gateway.views.mcp.get_mcp_config", return_value={}):
+        with patch("gateway.config.get_mcp_config", return_value={}):
             resp = self.client.post(
                 url,
                 data=json.dumps(MCP_BODY),
@@ -752,7 +758,7 @@ class MCPTransportSecurityTest(GatewayIntegrationTestCase):
     def setUp(self):
         super().setUp()
         self.url = reverse("gateway:mcp_server", kwargs={"name": MCP_SERVER})
-        patcher = patch("gateway.views.mcp.get_mcp_config", return_value=MCP_CONFIG)
+        patcher = patch("gateway.config.get_mcp_config", return_value=MCP_CONFIG)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -802,35 +808,73 @@ class MCPTransportSecurityTest(GatewayIntegrationTestCase):
         self.assertEqual(resp.status_code, 200)
 
 
-class MCPServerExclusionTest(GatewayIntegrationTestCase):
-    """MCP server exclusion (org/team/user) still enforced before relay."""
+@override_settings(MCP_ENABLE_DNS_REBINDING_PROTECTION=False)
+class MCPServerAccessTest(GatewayIntegrationTestCase):
+    """Approval, availability and access rules are enforced before the relay."""
 
-    @override_settings(MCP_ENABLE_DNS_REBINDING_PROTECTION=False)
-    def test_org_excluded_mcp_server(self):
-        org = Org.objects.get(name="E060")
-        org.add_excluded_mcp_server(MCP_SERVER)
-        self.addCleanup(lambda: org.remove_excluded_mcp_server(MCP_SERVER))
-
-        url = reverse("gateway:mcp_server", kwargs={"name": MCP_SERVER})
-        resp = self.client.post(
-            url,
-            data=json.dumps(MCP_BODY),
-            content_type="application/json",
-            headers={**self.headers, **MCP_HEADERS},
+    def setUp(self):
+        super().setUp()
+        self.org = Org.objects.get(name="E060")
+        self.resource = Resource.objects.get(kind=ResourceKind.MCP_SERVER, config_id=MCP_SERVER)
+        self.config = self.enterContext(
+            patch("gateway.config.get_mcp_config", return_value=MCP_CONFIG)
         )
-        self.assertEqual(resp.status_code, 404)
 
-    @override_settings(MCP_ENABLE_DNS_REBINDING_PROTECTION=False)
-    def test_mcp_server_access_allowed(self):
-        url = reverse("gateway:mcp_server", kwargs={"name": MCP_SERVER})
-        with (
-            patch("gateway.views.mcp.get_mcp_config", return_value=MCP_CONFIG),
-            _patch_client(_json_rpc_response_handler),
-        ):
-            resp = self.client.post(
+    def post(self, name=MCP_SERVER):
+        url = reverse("gateway:mcp_server", kwargs={"name": name})
+        with _patch_client(_json_rpc_response_handler):
+            return self.client.post(
                 url,
                 data=json.dumps(MCP_BODY),
                 content_type="application/json",
                 headers={**self.headers, **MCP_HEADERS},
             )
-        self.assertEqual(resp.status_code, 200)
+
+    def test_allowed_server_is_relayed(self):
+        self.assertEqual(self.post().status_code, 200)
+
+    def test_unapproved_server_is_not_found(self):
+        self.resource.approved = False
+        self.resource.save()
+
+        self.assertEqual(self.post().status_code, 404)
+
+    def test_missing_server_is_not_found_despite_allow_rule(self):
+        self.resource.in_config = False
+        self.resource.save()
+        AccessRule.objects.create(
+            resource=self.resource, effect=AccessEffect.ALLOW, user=User.objects.get(pk=1)
+        )
+
+        self.assertEqual(self.post().status_code, 404)
+
+    def test_org_deny_is_overridden_by_user_allow(self):
+        AccessRule.objects.create(resource=self.resource, effect=AccessEffect.DENY, org=self.org)
+        self.assertEqual(self.post().status_code, 404)
+
+        AccessRule.objects.create(
+            resource=self.resource, effect=AccessEffect.ALLOW, user=User.objects.get(pk=1)
+        )
+        self.assertEqual(self.post().status_code, 200)
+
+    def test_rules_follow_the_stable_id_when_the_server_is_renamed(self):
+        AccessRule.objects.create(resource=self.resource, effect=AccessEffect.DENY, org=self.org)
+        self.config.return_value = {"renamed": MCP_CONFIG[MCP_SERVER]}
+
+        self.assertEqual(self.post("renamed").status_code, 404)
+
+    def test_unknown_server_is_not_found(self):
+        self.assertEqual(self.post("unknown").status_code, 404)
+
+    def test_missing_config_file_means_no_servers(self):
+        self.config.side_effect = get_mcp_config
+        self.enterContext(override_settings(MCP_CONFIG_FILE_PATH="/nonexistent/mcp.json"))
+        get_mcp_config.cache_clear()
+        self.addCleanup(get_mcp_config.cache_clear)
+
+        self.assertEqual(self.post().status_code, 404)
+
+    def test_unavailable_config_is_reported(self):
+        self.config.side_effect = RuntimeError("Unable to load MCP config from mcp.json")
+
+        self.assertEqual(self.post().status_code, 503)

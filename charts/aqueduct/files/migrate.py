@@ -1,4 +1,7 @@
-"""Run Django migrations under a PostgreSQL session advisory lock."""
+"""Run Django migrations and the resource sync under a PostgreSQL session advisory lock.
+
+Any failure exits non-zero, which keeps the pod from serving traffic.
+"""
 
 import os
 import sys
@@ -19,6 +22,8 @@ def migrate(connection):
         cursor.execute("SELECT pg_advisory_lock(%s)", [LOCK_KEY])
         cursor.execute("RESET lock_timeout")
     call_command("migrate", interactive=False, database="default")
+    # Link the connection files' models and MCP servers to their access records.
+    call_command("sync_resources")
 
 
 def main():

@@ -1,13 +1,16 @@
 from management.models.batch import Batch, BatchStatus, default_request_counts, generate_batch_id
 from management.models.file_object import FileObject, generate_file_id
-from management.models.mixins import (
-    LimitMixin,
-    LimitSet,
-    MCPServerExclusionMixin,
-    ModelExclusionMixin,
-)
+from management.models.mixins import LimitMixin, LimitSet
 from management.models.org import Org
 from management.models.request import Request, Usage
+from management.models.resource import (
+    AccessEffect,
+    AccessRule,
+    MCPServerResource,
+    ModelResource,
+    Resource,
+    ResourceKind,
+)
 from management.models.service_account import ServiceAccount
 from management.models.snippet import Snippet, SnippetType
 from management.models.team import Team
@@ -22,15 +25,19 @@ from management.models.vector_store_file_batch import (
 )
 
 __all__ = [
+    "AccessEffect",
+    "AccessRule",
     "Batch",
     "BatchStatus",
     "FileObject",
     "LimitMixin",
     "LimitSet",
-    "MCPServerExclusionMixin",
-    "ModelExclusionMixin",
+    "MCPServerResource",
+    "ModelResource",
     "Org",
     "Request",
+    "Resource",
+    "ResourceKind",
     "ServiceAccount",
     "Snippet",
     "SnippetType",

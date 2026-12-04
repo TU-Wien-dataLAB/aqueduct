@@ -1,12 +1,12 @@
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.views.generic import TemplateView
 
-from gateway.config import get_mcp_config
+from management.resource_access import available_mcp_servers
 
 
 class MCPServersView(LoginRequiredMixin, TemplateView):
     """
-    Displays a list of MCP servers from the configuration.
+    Displays the configured MCP servers available to the user.
     """
 
     template_name = "management/mcp_servers.html"
@@ -14,7 +14,7 @@ class MCPServersView(LoginRequiredMixin, TemplateView):
     def get_context_data(self, **kwargs) -> dict[str, object]:
         context = super().get_context_data(**kwargs)
         try:
-            context["mcp_servers"] = get_mcp_config()
+            context["mcp_servers"] = available_mcp_servers(self.request.user)
             # Add the current site's domain for constructing full URLs
             context["site_host"] = f"{self.request.scheme}://{self.request.get_host()}"
         except RuntimeError as e:

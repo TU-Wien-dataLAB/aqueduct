@@ -1,7 +1,7 @@
 import json
 
 from gateway.tests.utils.base import ChatCompletionsBase
-from management.models import Org
+from management.models import AccessEffect, AccessRule, Org, Resource, ResourceKind
 
 
 class ClientRouterSettingsTest(ChatCompletionsBase):
@@ -27,9 +27,11 @@ class ClientRouterSettingsTest(ChatCompletionsBase):
                 self.assertEqual(response.status_code, 200)
 
     def test_extra_body_cannot_override_the_checked_model(self):
-        org = Org.objects.get(name="E060")
-        org.add_excluded_model("dall-e-2")
-        org.save()
+        AccessRule.objects.create(
+            resource=Resource.objects.get(kind=ResourceKind.MODEL, name="dall-e-2"),
+            effect=AccessEffect.DENY,
+            org=Org.objects.get(name="E060"),
+        )
 
         payloads = {
             "/chat/completions": {"model": self.model, "messages": self.MESSAGES},
@@ -56,10 +58,12 @@ class ClientRouterSettingsTest(ChatCompletionsBase):
         content = response.json()["choices"][0]["message"]["content"]
         self.assertNotEqual(content, "not from the model")
 
-    def test_request_fallbacks_cannot_reach_an_excluded_model(self):
-        org = Org.objects.get(name="E060")
-        org.add_excluded_model("dall-e-2")
-        org.save()
+    def test_request_fallbacks_cannot_reach_a_denied_model(self):
+        AccessRule.objects.create(
+            resource=Resource.objects.get(kind=ResourceKind.MODEL, name="dall-e-2"),
+            effect=AccessEffect.DENY,
+            org=Org.objects.get(name="E060"),
+        )
 
         response = self._post(
             self.url,

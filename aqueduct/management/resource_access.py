@@ -17,16 +17,19 @@ from dataclasses import dataclass
 from typing import Any
 
 from django.contrib.auth.models import AbstractBaseUser
-from django.core.exceptions import ObjectDoesNotExist
 from django.db.models import Q
 
 from gateway import config
 from gateway.config import MCPServerConfig
-from management.models import AccessEffect, AccessRule, Resource, ResourceKind, Token
-from management.models.resource import SUBJECT_LABEL_RELATIONS
+from management.models import AccessEffect, AccessRule, Resource, ResourceKind, Token, UserProfile
+from management.models.resource import (
+    SUBJECT_LABEL_RELATIONS,
+    RuleSubject,
+    SubjectField,
+    subject_field_of,
+)
 
 Principal = Token | AbstractBaseUser
-Chain = list[tuple[str, int]]
 
 
 @dataclass(frozen=True)
@@ -36,52 +39,33 @@ class ResourceAccess:
     explanation: str
 
 
-def _org_id(user: AbstractBaseUser) -> int | None:
-    try:
-        org_id: int = user.profile.org_id  # type: ignore[attr-defined]
-    except ObjectDoesNotExist:
-        return None
-    return org_id
-
-
-def _chain(principal: Principal) -> Chain:
-    """Subjects whose rules apply to the principal, most specific first."""
-    user: AbstractBaseUser
+def _chain(principal: Principal) -> list[RuleSubject]:
     if isinstance(principal, Token):
-        if principal.service_account_id is not None:
-            team = principal.service_account.team  # type: ignore[union-attr]
-            return [("token", principal.pk), ("team", team.pk), ("org", team.org_id)]
-        chain = [("token", principal.pk), ("user", principal.user_id)]
-        user = principal.user
-    else:
-        chain = [("user", principal.pk)]
-        user = principal
-    org_id = _org_id(user)
-    if org_id is not None:
-        chain.append(("org", org_id))
-    return chain
+        return principal.rule_subjects()
+    return UserProfile.rule_subjects_of(principal)
 
 
-def _decide(resource: Resource, rules: dict[str, AccessRule], chain: Chain) -> ResourceAccess:
+def _decide(
+    resource: Resource, rules: dict[SubjectField, AccessRule], levels: list[SubjectField]
+) -> ResourceAccess:
     if not resource.in_config:
         return ResourceAccess(
             resource, False, "Unavailable: missing from the connection files at the last sync."
         )
     if not resource.approved:
         return ResourceAccess(resource, False, "Unavailable: not approved by an admin.")
-    for field, _pk in chain:
-        if (rule := rules.get(field)) is not None:
+    for level in levels:
+        if (rule := rules.get(level)) is not None:
             allowed = rule.effect == AccessEffect.ALLOW
             verb = "Allowed" if allowed else "Denied"
             return ResourceAccess(
                 resource, allowed, f"{verb} by the rule for {rule.subject_label}."
             )
     allowed = resource.default_effect == AccessEffect.ALLOW
-    levels = ", ".join(field for field, _pk in chain)
     return ResourceAccess(
         resource,
         allowed,
-        f"{'Allowed' if allowed else 'Denied'} by the * rule: no {levels} rule matched.",
+        f"{'Allowed' if allowed else 'Denied'} by the * rule: no {', '.join(levels)} rule matched.",
     )
 
 
@@ -96,16 +80,17 @@ def resource_access(
         resources = resources.filter(config_id__in=list(config_ids))
 
     chain = _chain(principal)
+    levels = [subject_field_of(subject) for subject in chain]
     subjects = Q()
-    for field, pk in chain:
-        subjects |= Q(**{f"{field}_id": pk})
-    rules: dict[int, dict[str, AccessRule]] = defaultdict(dict)
+    for level, subject in zip(levels, chain, strict=True):
+        subjects |= Q((level, subject))
+    rules: dict[int, dict[SubjectField, AccessRule]] = defaultdict(dict)
     for rule in AccessRule.objects.filter(subjects, resource__in=resources).select_related(
         *SUBJECT_LABEL_RELATIONS
     ):
         rules[rule.resource_id][rule.subject_field] = rule  # type: ignore[index]
 
-    return [_decide(resource, rules[resource.pk], chain) for resource in resources]
+    return [_decide(resource, rules[resource.pk], levels) for resource in resources]
 
 
 def allowed_config_ids(principal: Principal, kind: ResourceKind) -> set[str]:

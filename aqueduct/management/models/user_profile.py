@@ -14,7 +14,10 @@ from management.models.service_account import ServiceAccount
 from management.models.team import Team
 
 if TYPE_CHECKING:
+    from django.contrib.auth.models import AbstractBaseUser
+
     from management.models import Request, Token
+    from management.models.resource import RuleSubject
 
 log = logging.getLogger("aqueduct")
 
@@ -138,6 +141,16 @@ class UserProfile(LimitMixin, models.Model):
                         f"the profile's organization '{self.org.name}'."
                     )
             # No need for the try/except ValueError, as self.pk ensures the instance is saved.
+
+    @staticmethod
+    def rule_subjects_of(user: "AbstractBaseUser") -> list["RuleSubject"]:
+        """Subjects whose access rules apply to the user, most specific first:
+        user -> org. A user without a profile has no org."""
+        try:
+            org: Org = user.profile.org  # type: ignore[attr-defined]
+        except ObjectDoesNotExist:
+            return [user]
+        return [user, org]
 
     def is_admin(self) -> bool:
         """A platform admin: the global `admin` group."""

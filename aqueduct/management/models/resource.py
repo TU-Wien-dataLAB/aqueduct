@@ -1,6 +1,8 @@
-from typing import ClassVar
+from functools import cache
+from typing import ClassVar, Literal, cast
 
 from django.conf import settings
+from django.contrib.auth.models import AbstractBaseUser
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
@@ -81,7 +83,10 @@ class MCPServerResource(Resource):
         verbose_name = "MCP server"
 
 
-SUBJECT_FIELDS = ("org", "team", "user", "token")
+SubjectField = Literal["org", "team", "user", "token"]
+SUBJECT_FIELDS: tuple[SubjectField, ...] = ("org", "team", "user", "token")
+# What an access rule can name, one per subject field.
+RuleSubject = Org | Team | AbstractBaseUser | Token
 # Relations each rule subject's label shows, for select_related/prefetch_related.
 SUBJECT_LABEL_RELATIONS = ("org", "team__org", "user", "token__user", "token__service_account")
 
@@ -137,7 +142,7 @@ class AccessRule(models.Model):
         return f"{self.subject_label}: {self.effect}"
 
     @property
-    def subject_field(self) -> str | None:
+    def subject_field(self) -> SubjectField | None:
         return next((f for f in SUBJECT_FIELDS if getattr(self, f"{f}_id") is not None), None)
 
     @property
@@ -157,3 +162,17 @@ class AccessRule(models.Model):
         chosen = [f for f in SUBJECT_FIELDS if getattr(self, f"{f}_id") is not None]
         if len(chosen) != 1:
             raise ValidationError("Choose exactly one org, team, user or token for each rule.")
+
+
+@cache
+def _subject_fields() -> dict[type[models.Model], SubjectField]:
+    return {
+        cast("type[models.Model]", AccessRule._meta.get_field(field).related_model): field
+        for field in SUBJECT_FIELDS
+    }
+
+
+def subject_field_of(subject: RuleSubject) -> SubjectField:
+    """The AccessRule foreign key that names this subject, found by the key's target model.
+    Reads the model from ``_meta``, which also sees through ``request.user``'s lazy wrapper."""
+    return _subject_fields()[cast("type[models.Model]", subject._meta.concrete_model)]

@@ -17,7 +17,8 @@ COPY ./pyproject.toml /app/pyproject.toml
 
 # Install Python dependencies and pre-download the o200k_base tokenizer
 RUN uv pip install --prefix=/install ".[postgresql]" && \
-    TIKTOKEN_CACHE_DIR=/install/share/tiktoken_cache /install/bin/python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
+    TIKTOKEN_CACHE_DIR=/install/share/tiktoken_cache python -c "import site, sys; site.addsitedir(f'/install/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'); import tiktoken; tiktoken.get_encoding('o200k_base')" && \
+    chmod -R a+rX /install/share/tiktoken_cache
 
 # Final image
 FROM base AS final

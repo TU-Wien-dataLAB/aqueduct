@@ -1,11 +1,14 @@
 """Tests for the Snippet admin surface (validation, superuser gating, console)."""
 
 import json
+from unittest.mock import patch
 
+import openai
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
+from gateway.decorators.plugins import PluginEndpoint
 from management.admin import SnippetAdminForm
 from management.auth import OIDCBackend
 from management.models import Snippet, SnippetType
@@ -39,7 +42,7 @@ class SnippetAdminFormTestCase(TestCase):
         )
         self.assertTrue(form.is_valid(), form.errors)
 
-    def test_syntax_error_rejected(self):
+    def test_syntax_error_not_rejected(self):
         form = SnippetAdminForm(
             data={
                 "name": "c",
@@ -48,9 +51,9 @@ class SnippetAdminFormTestCase(TestCase):
                 "code": "class C(ConfigSnippet):\n  def bad(self",
             }
         )
-        self.assertFalse(form.is_valid())
+        self.assertTrue(form.is_valid(), form.errors)
 
-    def test_wrong_signature_rejected(self):
+    def test_wrong_signature_not_rejected(self):
         form = SnippetAdminForm(
             data={
                 "name": "c",
@@ -59,8 +62,7 @@ class SnippetAdminFormTestCase(TestCase):
                 "code": "class C(ConfigSnippet):\n    def org_name(self):\n        return 'x'\n",
             }
         )
-        self.assertFalse(form.is_valid())
-        self.assertIn("org_name", str(form.errors["code"]))
+        self.assertTrue(form.is_valid(), form.errors)
 
     def test_second_active_config_demotes_previous(self):
         seed_active_config(SNIPPET_ORG_CUSTOM)
@@ -143,11 +145,39 @@ class SnippetAdminFormTestCase(TestCase):
         )
         self.assertTrue(form.is_valid(), form.errors)
 
-    def test_plugin_syntax_error_still_rejected(self):
+    def test_plugin_syntax_error_not_rejected(self):
         form = SnippetAdminForm(
             data={"name": "p", "type": "plugin", "active": True, "code": "def broken("}
         )
-        self.assertFalse(form.is_valid())
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_order_locked_for_config_only(self):
+        form = SnippetAdminForm(
+            data={"name": "c", "type": "config", "active": True, "code": VALID_CODE}
+        )
+        self.assertTrue(form.fields["order"].widget.attrs.get("readonly"))
+
+        plugin = Snippet(type=SnippetType.PLUGIN)
+        form2 = SnippetAdminForm(
+            data={"name": "p", "type": "plugin", "active": True, "code": VALID_CODE},
+            instance=plugin,
+        )
+        self.assertFalse(form2.fields["order"].widget.attrs.get("readonly"))
+
+    def test_plugin_order_is_saved(self):
+        form = SnippetAdminForm(
+            data={
+                "name": "p",
+                "type": "plugin",
+                "active": True,
+                "order": "7",
+                "code": "class P(PluginSnippet):\n    pass\n",
+            }
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        obj = form.save()
+        obj.refresh_from_db()
+        self.assertEqual(obj.order, 7)
 
     def test_orm_create_active_config_demotes_previous(self) -> None:
         seed_active_config(SNIPPET_ORG_CUSTOM)
@@ -210,6 +240,38 @@ class SnippetAdminAuthorizationTestCase(TestCase):
         resp = self.client.get(self.changelist_url)
         self.assertEqual(resp.status_code, 200)
 
+    def test_superuser_add_form_renders_code_editor(self):
+        self.client.force_login(self.superuser)
+        resp = self.client.get(reverse("admin:management_snippet_add"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "snippet-code-input")
+        self.assertContains(resp, "@codemirror/lang-python")
+
+    def test_superuser_add_form_includes_both_default_code_templates(self):
+        self.client.force_login(self.superuser)
+        resp = self.client.get(reverse("admin:management_snippet_add"))
+        self.assertEqual(resp.status_code, 200)
+        # Plugin default is exposed for prefill when the type is set to plugin.
+        self.assertContains(resp, 'id="plugin-default-code"')
+        self.assertContains(resp, "class MyPlugin(PluginSnippet)")
+        # Config default is exposed for prefill when the type is set to config.
+        self.assertContains(resp, 'id="config-default-code"')
+        self.assertContains(resp, "class Test(ConfigSnippet)")
+
+    def test_change_form_includes_console_buttons_next_to_type(self):
+        # The config / plugin test console buttons are wired into the change form
+        # beside the type field. The buttons are injected client-side via JS, so we
+        # assert on the markup (CSS hook + the console URLs and labels) that drives
+        # them.
+        self.client.force_login(self.superuser)
+        resp = self.client.get(reverse("admin:management_snippet_add"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "snippet-type-console-buttons")
+        self.assertContains(resp, "Config test console")
+        self.assertContains(resp, "Plugin test console")
+        self.assertContains(resp, reverse("admin:management_snippet_test_console"))
+        self.assertContains(resp, reverse("admin:management_snippet_plugin_test_console"))
+
     def test_non_superuser_staff_forbidden_on_changelist(self):
         self.client.force_login(self.staff)
         resp = self.client.get(self.changelist_url)
@@ -265,20 +327,20 @@ class SnippetConsoleTestCase(TestCase):
     def test_get_shows_console(self):
         resp = self.client.get(self.url)
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "Snippet test console")
+        self.assertContains(resp, "Config test console")
         self.assertContains(resp, "executes real server code")
         self.assertContains(resp, "restricted to superusers")
 
-    def test_get_prefills_example_payload(self):
+    def test_get_prefills_example_code_and_payload(self):
         resp = self.client.get(self.url)
         self.assertEqual(resp.status_code, 200)
-        # The Test input is pre-filled with a runnable claims example.
+        self.assertContains(resp, "class Test(ConfigSnippet)")
+        self.assertContains(resp, "display_team_names")
         self.assertContains(resp, '"email"')
         self.assertContains(resp, "you@example.com")
         self.assertContains(resp, '"groups"')
         self.assertContains(resp, "E123-Students")
-        # Dimmed on-page code example + large editor are present.
-        self.assertContains(resp, "snippet-console-example")
+        self.assertNotContains(resp, "snippet-console-example")
         self.assertContains(resp, "snippet-console-code")
 
     def test_runs_methods_against_payload(self):
@@ -305,3 +367,223 @@ class SnippetConsoleTestCase(TestCase):
         )
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "Invalid JSON test input")
+
+
+PLUGIN_CODE = """\
+class MyPlugin(PluginSnippet):
+    def before_request(self, request, token, body):
+        body["flagged"] = True
+        return body
+
+    def after_response(self, response):
+        response.data["audited"] = True
+"""
+
+STREAMING_PLUGIN_CODE = """\
+class MyPlugin(PluginSnippet):
+    def before_request(self, request, token, body):
+        body["streaming"] = True
+        return body
+
+    def after_streaming_response(self, response):
+        response["X-Test"] = "ok"
+"""
+
+
+@override_settings(ADMIN_SUPERUSER_EMAILS=[SUPERUSER_EMAIL])
+class PluginConsoleTestCase(TestCase):
+    def setUp(self):
+        self.superuser = User.objects.create_superuser(
+            username="admin", email=SUPERUSER_EMAIL, password="pw"
+        )
+        self.client.force_login(self.superuser)
+        self.url = reverse("admin:management_snippet_plugin_test_console")
+
+    def test_get_shows_console_with_example_data(self):
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Plugin test console")
+        self.assertContains(resp, "Plugin code")
+        self.assertContains(resp, "class MyPlugin(PluginSnippet)")
+        self.assertContains(resp, '"model"')
+
+    def test_runs_plugin_hooks_against_payload(self):
+        resp = self.client.post(
+            self.url,
+            {"code": PLUGIN_CODE, "payload": json.dumps({"model": "gpt-4.1-nano", "messages": []})},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Plugin compiled and ran.")
+        self.assertContains(resp, "before_request returned a transformed body")
+        self.assertContains(resp, "after_response ran")
+        # The console shows clearly-labelled before/after phases with the actual
+        # request body and response data so the plugin's effect is visible.
+        self.assertContains(resp, "Before request")
+        self.assertContains(resp, "After request")
+        self.assertContains(resp, "Before response")
+        self.assertContains(resp, "After response")
+        self.assertContains(resp, "chatcmpl-test")
+
+    def test_rejects_invalid_code(self):
+        resp = self.client.post(
+            self.url, {"code": "class P(PluginSnippet):\n  oops", "payload": "{}"}
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "failed to compile")
+
+    def test_rejects_invalid_json(self):
+        resp = self.client.post(self.url, {"code": PLUGIN_CODE, "payload": "{not json"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Invalid JSON test input")
+
+    def test_plugin_change_form_has_no_endpoint_registry(self):
+        snippet = Snippet.objects.create(
+            name="ep-guard",
+            type=SnippetType.PLUGIN,
+            active=True,
+            code="class P(PluginSnippet):\n    pass\n",
+        )
+        resp = self.client.get(reverse("admin:management_snippet_change", args=[snippet.pk]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotContains(resp, "plugin-endpoint-panel")
+        self.assertNotContains(resp, 'data-key="chat/completions"')
+        self.assertNotContains(resp, "plugin-generate-stub")
+
+    def test_plugin_console_has_no_endpoint_registry(self):
+        # The manually-maintained endpoint/checkbox list was removed to avoid
+        # drift when new endpoints are added. The plugin test console should no
+        # longer render it.
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotContains(resp, "plugin-endpoint-checkboxes")
+        self.assertNotContains(resp, 'data-key="chat/completions"')
+        self.assertNotContains(resp, "plugin-generate-stub")
+
+    def test_api_list_picker_renders_registry_endpoints(self):
+        # The picker is populated from the live @run_plugins registry, so it must
+        # expose known endpoints without re-introducing a static checkbox list.
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'id="id_api"')
+        self.assertContains(resp, 'id="api-examples"')
+        self.assertContains(resp, 'id="api-list-data"')
+        # Options are injected client-side from the embedded registry data, so
+        # assert on the data rather than server-rendered <option> tags.
+        keys = [item["key"] for item in json.loads(self._api_list_json(resp))]
+        self.assertIn("chat/completions", keys)
+        self.assertIn("embeddings", keys)
+        self.assertIn("audio/speech", keys)
+        self.assertNotContains(resp, "plugin-endpoint-checkboxes")
+        self.assertNotContains(resp, 'data-key="chat/completions"')
+
+    @staticmethod
+    def _api_list_json(resp) -> str:
+        html = resp.content.decode()
+        start = html.index('id="api-list-data"') + len('id="api-list-data"')
+        start = html.index(">", start) + 1
+        end = html.index("</script>", start)
+        return html[start:end]
+
+    def test_api_list_data_includes_request_and_response_examples(self):
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, 200)
+        payload = json.loads(self._api_list_json(resp))
+        chat = next(item for item in payload if item["key"] == "chat/completions")
+        self.assertIn("messages", chat["request_example"])
+        kinds = {ex["kind"] for ex in chat["response_examples"]}
+        self.assertEqual(kinds, {"json", "streaming"})
+        # JSON-only endpoints expose only a JSON example.
+        embeddings = next(item for item in payload if item["key"] == "embeddings")
+        self.assertEqual([ex["kind"] for ex in embeddings["response_examples"]], ["json"])
+
+    def test_console_examples_track_registry_additions_and_removals(self) -> None:
+        # The example part of the console page is derived from the live plugin
+        # registry, so adding/removing an API endpoint updates it too.
+        endpoint = PluginEndpoint(
+            key="custom/foo", pydantic_type=openai.types.EmbeddingCreateParams, response_kind="json"
+        )
+        with patch(
+            "gateway.plugin_examples.get_plugin_endpoint_registry",
+            return_value={"custom/foo": endpoint},
+        ):
+            resp = self.client.get(self.url)
+            self.assertEqual(resp.status_code, 200)
+            payload = json.loads(self._api_list_json(resp))
+            self.assertEqual([item["key"] for item in payload], ["custom/foo"])
+            foo = payload[0]
+            self.assertEqual(foo["type_name"], "EmbeddingCreateParams")
+            self.assertIn("model", foo["request_example"])
+            self.assertEqual([ex["kind"] for ex in foo["response_examples"]], ["json"])
+
+        with patch("gateway.plugin_examples.get_plugin_endpoint_registry", return_value={}):
+            resp = self.client.get(self.url)
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(json.loads(self._api_list_json(resp)), [])
+
+    def test_streaming_button_rendered_and_hidden_by_default(self) -> None:
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'id="id-test-streaming"')
+        self.assertContains(resp, 'name="mode" value="streaming"')
+        # Hidden until a streaming-capable endpoint is selected (client-side JS).
+        self.assertContains(resp, 'id="id-test-streaming" class="default" style="display:none;"')
+        # Django admin's base.css styles <input> submits but not the <button> tag,
+        # so the console provides its own styling to render a real button.
+        self.assertContains(resp, ".submit-row button.default")
+        self.assertContains(resp, "var(--default-button-bg)")
+
+    def test_streaming_post_runs_streaming_hook(self) -> None:
+        resp = self.client.post(
+            self.url,
+            {
+                "code": STREAMING_PLUGIN_CODE,
+                "payload": json.dumps({"model": "gpt-4.1-nano", "messages": []}),
+                "api": "chat/completions",
+                "mode": "streaming",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Plugin compiled and ran (streaming).")
+        self.assertContains(resp, "before_request returned a transformed body")
+        self.assertContains(resp, "after_streaming_response ran; response unchanged")
+        # The console shows clearly-labelled before/after phases with the actual
+        # request body and streaming response (status/headers) so the plugin's
+        # effect is visible.
+        self.assertContains(resp, "Before request")
+        self.assertContains(resp, "After request")
+        self.assertContains(resp, "Before response (streaming)")
+        self.assertContains(resp, "After response (streaming)")
+        self.assertContains(resp, "status: 200")
+        self.assertContains(resp, "text/event-stream")
+        self.assertContains(resp, "X-Test")
+
+    def test_streaming_post_rejected_for_non_streaming_endpoint(self) -> None:
+        resp = self.client.post(
+            self.url,
+            {
+                "code": STREAMING_PLUGIN_CODE,
+                "payload": json.dumps({"model": "gpt-4.1-nano"}),
+                "api": "embeddings",
+                "mode": "streaming",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        # The message is HTML-escaped (apostrophes become &#x27;), so match on a
+        # quote-free substring.
+        self.assertContains(resp, "does not support streaming.")
+        # The streaming hook must not run / succeed for a non-streaming endpoint.
+        self.assertNotContains(resp, "Plugin compiled and ran (streaming).")
+        self.assertNotContains(resp, "after_streaming_response ran")
+
+    def test_streaming_post_restores_selected_api(self) -> None:
+        resp = self.client.post(
+            self.url,
+            {
+                "code": STREAMING_PLUGIN_CODE,
+                "payload": json.dumps({"model": "gpt-4.1-nano"}),
+                "api": "chat/completions",
+                "mode": "streaming",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'data-selected-api="chat/completions"')

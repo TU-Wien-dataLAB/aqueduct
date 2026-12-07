@@ -22,6 +22,7 @@ from gateway.decorators import (
     log_request,
     parse_body,
     resolve_alias,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -58,6 +59,7 @@ ImageParams = ImageGenerateParamsWithSeed | ImageGenerateStreamingParamsWithSeed
 @check_model_rate_limits
 @resolve_alias
 @check_model_availability
+@run_plugins(endpoint_key="images/generations", pydantic_type=ImageParams, response_kind="json")
 @catch_router_exceptions
 async def image_generation(
     request: ASGIRequest,

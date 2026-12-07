@@ -1,6 +1,8 @@
 """Chart contract checks: uv run python -m unittest discover -s charts/tests."""
 
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -188,6 +190,272 @@ class WebScalingTests(unittest.TestCase):
             container = resources[kind, name]["spec"]["template"]["spec"]["containers"][0]
             self.assertIn(limits, container["env"])
             self.assertNotIn("LITELLM_REDIS_URL", {item["name"] for item in container["env"]})
+
+
+class TrustedCaTests(unittest.TestCase):
+    ROLES = ("test", "test-celery-worker", "test-celery-beat")
+    MANAGED_ENV = ("REQUESTS_CA_BUNDLE", "SSL_CERT_FILE")
+    SOURCE = "/etc/aqueduct/trusted-ca/root-ca-bundle.pem"
+    OUTPUT = "/etc/aqueduct/ca-certificates/ca-certificates.crt"
+
+    def test_enabled_install_init_and_pod_volumes(self):
+        resources = render({
+            "image": {"repository": "example.invalid/aqueduct", "tag": "test", "pullPolicy": "Always"},
+            "trustedCa": {"existingSecret": "additional-ca"},
+        })
+        self.assertEqual(set(resources), set(render()))
+        for name in self.ROLES:
+            with self.subTest(name=name):
+                pod = resources["Deployment", name]["spec"]["template"]["spec"]
+                expected_inits = ["install-trusted-ca", "migrate"]
+                if name == "test":
+                    expected_inits.append("collectstatic")
+                self.assertEqual([init["name"] for init in pod["initContainers"]], expected_inits)
+                install = pod["initContainers"][0]
+                application = pod["containers"][0]
+                self.assertEqual(install["image"], application["image"])
+                self.assertEqual(install["imagePullPolicy"], application["imagePullPolicy"])
+                self.assertNotIn("env", install)
+                self.assertNotIn("envFrom", install)
+                self.assertEqual(install["command"], ["python", "-c"])
+                self.assertEqual(install["args"][1:], [self.SOURCE, self.OUTPUT])
+                self.assertIsInstance(install["args"][0], str)
+                self.assertEqual(install["resources"], {
+                    "requests": {"cpu": "100m", "memory": "64Mi"},
+                })
+                self.assertEqual(install["securityContext"], {
+                    "allowPrivilegeEscalation": False,
+                    "capabilities": {"drop": ["ALL"]},
+                })
+                self.assertEqual(install["volumeMounts"], [
+                    {
+                        "name": "trusted-ca",
+                        "mountPath": "/etc/aqueduct/trusted-ca",
+                        "readOnly": True,
+                    },
+                    {"name": "ca-certificates", "mountPath": "/etc/aqueduct/ca-certificates"},
+                ])
+                managed_volumes = [
+                    volume for volume in pod["volumes"]
+                    if volume["name"] in ("trusted-ca", "ca-certificates")
+                ]
+                self.assertEqual(managed_volumes, [
+                    {
+                        "name": "trusted-ca",
+                        "secret": {
+                            "secretName": "additional-ca",
+                            "items": [{"key": "root-ca-bundle.pem", "path": "root-ca-bundle.pem"}],
+                        },
+                    },
+                    {"name": "ca-certificates", "emptyDir": {}},
+                ])
+
+    def test_enabled_consumers_share_managed_environment_and_bundle_only(self):
+        sentinels = {
+            "test": {"name": "WEB_SENTINEL", "value": "web-last"},
+            "test-celery-worker": {"name": "WORKER_SENTINEL", "value": "worker-last"},
+            "test-celery-beat": {"name": "BEAT_SENTINEL", "value": "beat-last"},
+        }
+        resources = render({
+            "trustedCa": {"existingSecret": "additional-ca"},
+            "web": {"extraEnv": [sentinels["test"]]},
+            "celery": {
+                "workerExtraEnv": [sentinels["test-celery-worker"]],
+                "beatExtraEnv": [sentinels["test-celery-beat"]],
+            },
+        })
+        default = render()
+        self.assertEqual(resources["ConfigMap", "test-settings"], default["ConfigMap", "test-settings"])
+        for name in self.ROLES:
+            with self.subTest(name=name):
+                pod = resources["Deployment", name]["spec"]["template"]["spec"]
+                application = pod["containers"][0]
+                migration = pod["initContainers"][1]
+                self.assertEqual(migration["env"], application["env"])
+                self.assertEqual(application["env"][-1], sentinels[name])
+                for variable in self.MANAGED_ENV:
+                    managed = [entry for entry in application["env"] if entry["name"] == variable]
+                    self.assertEqual(managed, [{"name": variable, "value": self.OUTPUT}])
+                names = [entry["name"] for entry in application["env"]]
+                managed_start = names.index(self.MANAGED_ENV[0])
+                self.assertEqual(
+                    names[managed_start:managed_start + 3],
+                    [*self.MANAGED_ENV, "POSTGRESQL_POOL_MIN_SIZE"],
+                )
+                expected_mount = {
+                    "name": "ca-certificates",
+                    "mountPath": "/etc/aqueduct/ca-certificates",
+                    "readOnly": True,
+                }
+                for container in (application, migration):
+                    managed_mounts = [
+                        mount for mount in container["volumeMounts"]
+                        if mount["name"] in ("trusted-ca", "ca-certificates")
+                    ]
+                    self.assertEqual(managed_mounts, [expected_mount])
+        default_static = default["Deployment", "test"]["spec"]["template"]["spec"]["initContainers"][1]
+        enabled_static = resources["Deployment", "test"]["spec"]["template"]["spec"]["initContainers"][2]
+        self.assertEqual(enabled_static, default_static)
+
+    def test_custom_key_resources_and_empty_key_validation(self):
+        resources = {
+            "requests": {"cpu": "25m", "memory": "32Mi"},
+            "limits": {"cpu": "50m", "memory": "48Mi"},
+        }
+        security = {
+            "allowPrivilegeEscalation": False,
+            "readOnlyRootFilesystem": True,
+            "capabilities": {"drop": ["ALL"]},
+        }
+        rendered = render({"trustedCa": {
+            "existingSecret": "additional-ca",
+            "existingSecretKey": "yes",
+            "resources": resources,
+            "containerSecurityContext": security,
+        }})
+        for name in self.ROLES:
+            with self.subTest(name=name):
+                pod = rendered["Deployment", name]["spec"]["template"]["spec"]
+                install = pod["initContainers"][0]
+                self.assertEqual(install["resources"], resources)
+                self.assertEqual(install["securityContext"], security)
+                self.assertEqual(install["args"][1:], [self.SOURCE, self.OUTPUT])
+                secret_volume = next(v for v in pod["volumes"] if v["name"] == "trusted-ca")
+                self.assertEqual(secret_volume, {
+                    "name": "trusted-ca",
+                    "secret": {
+                        "secretName": "additional-ca",
+                        "items": [{"key": "yes", "path": "root-ca-bundle.pem"}],
+                    },
+                })
+                self.assertIsInstance(secret_volume["secret"]["items"][0]["key"], str)
+                app = pod["containers"][0]
+                for variable in self.MANAGED_ENV:
+                    self.assertIn({"name": variable, "value": self.OUTPUT}, app["env"])
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            render({"trustedCa": {"existingSecret": "additional-ca", "existingSecretKey": ""}})
+        self.assertIn("trustedCa.existingSecretKey", error.exception.stderr)
+        render({"trustedCa": {"existingSecret": "", "existingSecretKey": ""}})
+
+    def test_managed_environment_conflicts_and_disabled_compatibility(self):
+        locations = [
+            ("env", lambda entries: {"env": entries}),
+            ("web.extraEnv", lambda entries: {"web": {"extraEnv": entries}}),
+            (
+                "celery.workerExtraEnv",
+                lambda entries: {"celery": {"workerExtraEnv": entries}},
+            ),
+            (
+                "celery.beatExtraEnv",
+                lambda entries: {"celery": {"beatExtraEnv": entries}},
+            ),
+            ("migrate.extraEnv", lambda entries: {"migrate": {"extraEnv": entries}}),
+        ]
+        for path, values_for in locations:
+            for variable in self.MANAGED_ENV:
+                if variable == "REQUESTS_CA_BUNDLE":
+                    entry = {"name": variable, "value": self.OUTPUT}
+                else:
+                    entry = {
+                        "name": variable,
+                        "valueFrom": {"secretKeyRef": {"name": "user-ca", "key": variable}},
+                    }
+                values = values_for([entry])
+                values["trustedCa"] = {"existingSecret": "additional-ca"}
+                with self.subTest(path=path, variable=variable):
+                    with self.assertRaises(subprocess.CalledProcessError) as error:
+                        render(values)
+                    for text in (path, variable, "trustedCa"):
+                        self.assertIn(text, error.exception.stderr)
+                    if path == "migrate.extraEnv":
+                        self.assertNotIn("migrate.extraEnv must be empty", error.exception.stderr)
+        for path, values_for in locations[:-1]:
+            entries = [
+                {"name": "REQUESTS_CA_BUNDLE", "value": "/run/user/request-ca.pem"},
+                {
+                    "name": "SSL_CERT_FILE",
+                    "valueFrom": {"secretKeyRef": {"name": "user-ca", "key": "ssl"}},
+                },
+            ]
+            with self.subTest(path=path, enabled=False):
+                baseline = render(values_for(entries))
+                values = values_for(entries)
+                values["trustedCa"] = {"existingSecret": "", "existingSecretKey": ""}
+                self.assertEqual(render(values), baseline)
+        # The pre-existing migrate.extraEnv rejection remains independent of trustedCa.
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            render({
+                "trustedCa": {"existingSecret": ""},
+                "migrate": {"extraEnv": [{"name": "SSL_CERT_FILE", "value": "/run/user/ca.pem"}]},
+            })
+        self.assertIn("migrate.extraEnv must be empty", error.exception.stderr)
+        self.assertNotIn("conflicts with trustedCa", error.exception.stderr)
+
+    def test_rendered_payload_appends_only_after_source_guards(self):
+        resources = render({"trustedCa": {"existingSecret": "additional-ca"}})
+        pod = resources["Deployment", "test"]["spec"]["template"]["spec"]
+        payload = pod["initContainers"][0]["args"][0]
+        base = b"known certifi base\n"
+        cases = [
+            ("accepted", b"-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n", True),
+            ("whitespace", b" \n\t\n", False),
+            ("missing_marker", b"source without a certificate marker\n", False),
+            ("marker_and_garbage", b"-----BEGIN CERTIFICATE-----\nnot-a-certificate\n", True),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base_path = root / "certifi-base.pem"
+            base_path.write_bytes(base)
+            (root / "certifi.py").write_text(
+                "def where():\n"
+                f"    return {str(base_path)!r}\n"
+            )
+            environment = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(root)}
+            for case, source_bytes, succeeds in cases:
+                with self.subTest(case=case):
+                    source = root / f"{case}-source.pem"
+                    output = root / f"{case}-output.pem"
+                    source.write_bytes(source_bytes)
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-s", "-c", payload, str(source), str(output)],
+                        cwd=root, env=environment, capture_output=True, check=False,
+                    )
+                    streams = result.stdout + result.stderr
+                    self.assertNotIn(source_bytes, streams)
+                    if succeeds:
+                        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+                        self.assertEqual(output.read_bytes(), base + b"\n" + source_bytes)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(output.exists())
+                        if case == "whitespace":
+                            self.assertIn(b"empty", result.stderr)
+                        if case == "missing_marker":
+                            self.assertIn(b"certificate marker", result.stderr)
+
+    def test_disabled_and_null_config_preserve_the_default_chart(self):
+        default = render()
+        self.assertFalse(any(kind in ("Secret", "Role", "RoleBinding") for kind, _ in default))
+        variants = [
+            {},
+            {"trustedCa": None},
+            {"trustedCa": {}},
+            {"trustedCa": {"existingSecret": "", "existingSecretKey": ""}},
+        ]
+        for values in variants:
+            with self.subTest(values=values):
+                self.assertEqual(render(values), default)
+        for name in self.ROLES:
+            pod = default["Deployment", name]["spec"]["template"]["spec"]
+            self.assertNotIn("trusted-ca", {volume["name"] for volume in pod["volumes"]})
+            self.assertNotIn("ca-certificates", {volume["name"] for volume in pod["volumes"]})
+            for container in pod["containers"] + pod["initContainers"]:
+                self.assertNotEqual(container["name"], "install-trusted-ca")
+                mounts = {mount["name"] for mount in container.get("volumeMounts", [])}
+                self.assertNotIn("trusted-ca", mounts)
+                self.assertNotIn("ca-certificates", mounts)
+                env = {entry["name"] for entry in container.get("env", [])}
+                self.assertTrue(env.isdisjoint(self.MANAGED_ENV))
 
 
 class ThemesTests(unittest.TestCase):

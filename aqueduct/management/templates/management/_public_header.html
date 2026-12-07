@@ -1,0 +1,8 @@
+{% load i18n static %}
+<header class="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-5 sm:px-8 print:hidden">
+    <a href="{% url 'tokens' %}" class="flex items-center gap-3">
+        {% include "management/_logo.html" with size="h-10 w-10" %}
+        <span class="text-xl font-semibold">{% translate "Aqueduct" %}</span>
+    </a>
+    {% include "management/_theme_toggle.html" %}
+</header>

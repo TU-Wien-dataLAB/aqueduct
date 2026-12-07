@@ -23,6 +23,118 @@ has_children: true
 Production web replicas remain **1** until two-replica staging validation passes. Staging evidence
 and measurements are currently **pending / not run**; this is not an end-to-end HA or slowdown-fix claim.
 
+## Additional trusted certificate authorities
+
+Use `trustedCa` to append public certificates from one externally managed Secret to the CA bundle used by
+compatible application clients. Create the Secret in the same namespace as Aqueduct, keep it outside this Helm
+release, and select exactly one key containing a public PEM bundle. Do not put private keys or other secret
+material in that bundle.
+
+```yaml
+trustedCa:
+  existingSecret: additional-ca
+  existingSecretKey: root-ca-bundle.pem
+```
+
+An empty `trustedCa.existingSecret` disables the feature; there is no separate enabled flag. Whoever can write
+the selected Secret controls this additional trust boundary, so restrict write access accordingly.
+
+### Bundle assembly and startup failures
+
+Every web, Celery worker and Celery Beat pod runs `install-trusted-ca` before its migration init container.
+That container uses the application image, so a custom image must provide Python and `certifi`. It reads
+`certifi`'s bundle and writes that bundle, a newline, and the selected source bytes to an `emptyDir`. It appends
+the additional certificates; it does not replace the `certifi` bundle. Only the install container mounts the
+source Secret, read-only. The volume projects only the selected key to the fixed file name
+`root-ca-bundle.pem`.
+
+Application and migration containers mount only the assembled bundle directory, read-only, at
+`/etc/aqueduct/ca-certificates`. They do not mount the source Secret. Their shared environment includes exactly
+one `REQUESTS_CA_BUNDLE` and one `SSL_CERT_FILE`, both set to
+`/etc/aqueduct/ca-certificates/ca-certificates.crt`. The web `collectstatic` container receives neither these
+variables nor either CA mount.
+
+The install container rejects a source whose trimmed content is empty or which lacks the exact text
+`-----BEGIN CERTIFICATE-----`. This is only an empty/marker guard: it does not parse PEM or prove certificate
+validity, expiry, hostname matching, chain construction, or even that text after the marker is valid base64.
+Marker text followed by garbage is accepted by design. An empty or marker-free source makes the install init
+container exit nonzero, blocking migration and application startup. Garbage that passes the marker guard can
+still make later TLS use fail.
+
+A missing Secret or selected key instead fails at the Kubernetes volume mount, before the install container can
+run. `kubectl describe pod <pod> -n <namespace>` typically reports `MountVolume.SetUp failed` and either a
+missing Secret or a missing key in the event text. The chart performs no Secret lookup and has no optional mount
+fallback.
+
+### Remove manual CA environment entries before upgrading
+
+When `trustedCa` is enabled, explicit `REQUESTS_CA_BUNDLE` or `SSL_CERT_FILE` entries conflict with the managed
+values. Before upgrading or enabling the feature, remove both names from all of these values lists:
+
+- `env`
+- `web.extraEnv`
+- `celery.workerExtraEnv`
+- `celery.beatExtraEnv`
+- `migrate.extraEnv`
+
+Both literal `value` and `valueFrom` forms are rejected, even when a literal value already equals the managed
+path. For example, delete entries like these rather than carrying them into the upgrade:
+
+```yaml
+- name: REQUESTS_CA_BUNDLE
+  value: /etc/aqueduct/ca-certificates/ca-certificates.crt
+- name: SSL_CERT_FILE
+  value: /etc/aqueduct/ca-certificates/ca-certificates.crt
+```
+
+The render error names the values path, the variable, and `trustedCa`, so the old entry can be removed without
+guessing which role caused the conflict. With the feature disabled, custom CA variables retain their previous
+behavior wherever those entries were already allowed.
+
+To disable the feature, set the Secret name explicitly to empty:
+
+```yaml
+trustedCa:
+  existingSecret: ""
+```
+
+This explicit value matters with `helm upgrade --reuse-values`, which otherwise retains the previously
+configured Secret name.
+
+### Secret changes and revocation
+
+The bundle is assembled only when a pod starts. Changing only the Secret's data does not change a pod template
+and does not restart or rebuild existing pods. After such a rotation or revocation, restart all three
+Deployments:
+
+```bash
+kubectl rollout restart -n <namespace> \
+  deployment/<release> deployment/<release>-celery-worker deployment/<release>-celery-beat
+```
+
+Changing `trustedCa.existingSecret` or `existingSecretKey` does change the pod templates and therefore triggers
+normal Deployment rollouts. The chart has no cluster lookup or content-based auto-rollout. Revocation is not
+immediate: an existing pod keeps its assembled copy until restarted, and restarting trust configuration does
+not interrupt already established TLS sessions.
+
+### Client coverage and staging validation
+
+`requests` respects `REQUESTS_CA_BUNDLE` when environment trust has not been overridden. Suitable Python SSL
+clients, and `httpx` with environment trust enabled, honor `SSL_CERT_FILE`. This is not a universal TLS setting.
+In particular, it does not configure libpq/PostgreSQL TLS, Tika, Valkey, custom SSL contexts, clients using
+`trust_env=false`, or non-Python trust stores.
+
+Validate the complete client path in staging before relying on it:
+
+- run with the chart's UID 1000 and confirm source readability and output-directory writes;
+- check missing Secret, missing key, empty content and marker-free content failure behavior;
+- make a real TLS connection to a test service signed by the intended private CA using the actual client;
+- rotate public content and verify that restarting all three Deployments loads the new bundle;
+- test revoked or otherwise invalid certificates without treating the marker guard as certificate validation.
+
+Rendering and local payload tests do not establish live Kubernetes mount behavior, third-party client
+compatibility, or a successful private-CA handshake.
+
 ## Access key expiration
 
 Set `MAX_ACCESS_KEY_EXPIRATION_DAYS` to a positive integer to limit the expiration

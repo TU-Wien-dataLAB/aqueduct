@@ -22,6 +22,9 @@ spec:
     spec:
       serviceAccountName: default
       initContainers:
+        {{- with include "aqueduct.trustedCa.installInit" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- include "aqueduct.migrationInit" (dict "root" . "pool" .Values.celery.beatDatabasePool "extraEnv" .Values.celery.beatExtraEnv) | nindent 8 }}
       securityContext:
         {{- toYaml .Values.securityContext | nindent 8 }}
@@ -45,6 +48,9 @@ spec:
             - name: settings-py
               mountPath: /app/aqueduct/aqueduct/settings.py
               subPath: settings.py
+            {{- with include "aqueduct.trustedCa.bundleMount" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: migration-init
           configMap:
@@ -55,3 +61,6 @@ spec:
         - name: settings-py
           configMap:
             name: {{ .Release.Name }}-settings
+        {{- with include "aqueduct.trustedCa.volumes" . }}
+        {{- . | nindent 8 }}
+        {{- end }}

@@ -1,5 +1,9 @@
+{{- $trustedCa := .Values.trustedCa | default dict -}}
 {{- range $path, $entries := dict "env" .Values.env "web.extraEnv" .Values.web.extraEnv "celery.workerExtraEnv" .Values.celery.workerExtraEnv "celery.beatExtraEnv" .Values.celery.beatExtraEnv "migrate.extraEnv" .Values.migrate.extraEnv }}
 {{- range $entries }}
+{{- if and $trustedCa.existingSecret (has .name (list "REQUESTS_CA_BUNDLE" "SSL_CERT_FILE")) }}
+{{- fail (printf "%s contains %s; this conflicts with trustedCa, so remove the explicit variable" $path .name) }}
+{{- end }}
 {{- if has .name (list "POSTGRESQL_POOL_MIN_SIZE" "POSTGRESQL_POOL_MAX_SIZE") }}
 {{- fail (printf "%s contains %s; configure per-role databasePool minSize/maxSize values instead" $path .name) }}
 {{- end }}

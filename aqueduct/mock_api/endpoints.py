@@ -50,6 +50,7 @@ logger = logging.getLogger("fastapi")
 
 delays_enabled = os.getenv("MOCK_API_DELAYS", "false").lower() == "true"
 last_requests: dict[str, Any] = {}
+last_priority_headers: dict[str, str | None] = {}
 
 
 app = FastAPI(debug=True)
@@ -96,7 +97,12 @@ async def get_last_request(path: str) -> JSONResponse:
     normalized_path = path.strip("/").removeprefix("v1/")
     if normalized_path not in last_requests:
         raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="No request captured for path")
-    return JSONResponse({"body": last_requests[normalized_path]})
+    return JSONResponse(
+        {
+            "body": last_requests[normalized_path],
+            "priority": last_priority_headers.get(normalized_path),
+        }
+    )
 
 
 @app.delete("/{path:path}")
@@ -111,6 +117,7 @@ async def mock_endpoint(path: str, request: Request) -> Response:
     """
     path = path.strip("/").removeprefix("v1/")
     if request.method == "POST":
+        last_priority_headers[path] = request.headers.get("x-vllm-priority")
         try:
             last_requests[path] = await request.json()
         except (AttributeError, JSONDecodeError, UnicodeDecodeError):

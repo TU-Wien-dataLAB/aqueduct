@@ -55,7 +55,11 @@ async def chat_completions(
 ) -> RawJsonResponse | RawStreamingResponse:
     router = get_router()
     chat_completion: CustomStreamWrapper | ModelResponse = await router.acompletion(
-        **router_kwargs(pydantic_model, openai.types.chat.CompletionCreateParams)
+        **router_kwargs(
+            pydantic_model,
+            openai.types.chat.CompletionCreateParams,
+            vllm_priority=kwargs.get("vllm_priority"),
+        )
     )
     if isinstance(chat_completion, CustomStreamWrapper):
         return RawStreamingResponse(streaming_content=chat_completion, request_log=request_log)

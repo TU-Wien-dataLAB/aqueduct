@@ -137,6 +137,24 @@ def check_and_reserve(
     if not limits.has_any_rate_limit():
         return True, []
 
+    allowed, exceeded, _ = reserve_with_usage(limits, token_id, model)
+    return allowed, exceeded
+
+
+def reserve_with_usage(
+    limits: LimitSet,
+    token_id: int,
+    model: str | None,
+    *,
+    enforce_limits: bool = True,
+    window: str = "hour",
+) -> tuple[bool, list[tuple[str, int]], float | None]:
+    """Reserve a request and return its selected window usage along with the limit result.
+
+    Usage is unavailable when limits reject the request or the lock is busy.
+    Set ``enforce_limits`` to false to track requests without enforcing limits.
+    """
+
     windows = limits.windows()
 
     # The model's request-limit multiplier drives both the reservation delta
@@ -153,20 +171,24 @@ def check_and_reserve(
     ) as acquired:
         if not acquired:
             log.warning("Rate-limit lock contention for token %s; failing open.", token_id)
-            return True, []
+            return True, [], None
 
         raw = cache.get_many(keys)
         buckets = {k: (raw.get(k) or _new_bucket()) for k in keys}
 
-        exceeded = _evaluate(windows, buckets, keys, request_multiplier, now)
+        exceeded = []
+        if enforce_limits:
+            exceeded = _evaluate(windows, buckets, keys, request_multiplier, now)
         if exceeded:
-            return False, exceeded
+            return False, exceeded, None
 
         for key in keys:
             buckets[key]["req"] += delta
         for (_name, secs, _rpm, _itpm, _otpm), key in zip(windows, keys, strict=True):
             cache.set(key, buckets[key], _ttl(secs))  # per-window TTL -> individual sets
-        return True, []
+        usage_key = _bucket_key(token_id, "min" if window == "minute" else window, now)
+        usage = buckets[usage_key]["req"]
+        return True, [], usage
 
 
 def record_token_usage(token_id: int, usage: Usage) -> None:

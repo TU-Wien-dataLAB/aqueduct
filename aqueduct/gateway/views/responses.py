@@ -79,7 +79,11 @@ async def create_response(
     pydantic_model["model"] = model_relay
 
     resp: Response | AsyncStream[ResponseStreamEvent] = await client.responses.create(
-        **router_kwargs(pydantic_model, openai.types.responses.ResponseCreateParams)
+        **router_kwargs(
+            pydantic_model,
+            openai.types.responses.ResponseCreateParams,
+            vllm_priority=kwargs.get("vllm_priority"),
+        )
     )
 
     if isinstance(resp, AsyncStream):

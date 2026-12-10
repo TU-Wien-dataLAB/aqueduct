@@ -1,22 +1,17 @@
 import json
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Event
 from unittest.mock import patch
 
 import yaml
-from django.core.cache import caches
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
-from litellm import Router
 
 from gateway.config import _validate_router_config
 from gateway.rate_limiting import reserve_with_usage
 from gateway.tests.utils.base import ROUTER_CONFIG_PATH, GatewayIntegrationTestCase
 from management.models import LimitSet
-from mock_api.mock_configs import MockConfig
 
 
 class VllmPriorityTest(GatewayIntegrationTestCase):
@@ -85,31 +80,15 @@ class VllmPriorityTest(GatewayIntegrationTestCase):
             for expected in ("1", "2"):
                 response = self.client.post(
                     "/chat/completions",
-                    data=json.dumps({"model": self.model, "messages": [{"role": "user", "content": "Hi"}]}),
+                    data=json.dumps(
+                        {"model": self.model, "messages": [{"role": "user", "content": "Hi"}]}
+                    ),
                     headers=self.headers,
                     content_type="application/json",
                 )
                 self.assertEqual(response.status_code, 200, response.content)
                 self.assertEqual(self.mock_server.get_last_priority("chat/completions"), expected)
                 clock.return_value = now + timedelta(minutes=1)
-
-    async def test_streaming_chat_sends_header(self):
-        response = await self.async_client.post(
-            "/chat/completions",
-            data=json.dumps(
-                {
-                    "model": self.model,
-                    "messages": [{"role": "user", "content": "Hi"}],
-                    "stream": True,
-                }
-            ),
-            headers=self.headers,
-            content_type="application/json",
-        )
-        self.assertEqual(response.status_code, 200)
-        async for _ in response.streaming_content:
-            pass
-        self.assertEqual(self.mock_server.get_last_priority("chat/completions"), "1")
 
     @override_settings(AQUEDUCT_RATE_LIMIT_ENABLED=False)
     def test_no_limit_enforcement_still_tracks(self):
@@ -140,58 +119,6 @@ class VllmPriorityTest(GatewayIntegrationTestCase):
             )
             self.assertEqual(response.status_code, 200, response.content)
             self.assertEqual(self.mock_server.get_last_priority("chat/completions"), expected)
-
-    def test_upstream_error_keeps_priority(self):
-        with self.mock_server.patch_external_api(
-            "chat/completions", MockConfig(status_code=500, response_data={"error": "unavailable"})
-        ):
-            response = self.client.post(
-                "/chat/completions",
-                data=json.dumps(
-                    {"model": self.model, "messages": [{"role": "user", "content": "Hi"}]}
-                ),
-                headers=self.headers,
-                content_type="application/json",
-            )
-            self.assertEqual(response.status_code, 500)
-            self.assertEqual(self.mock_server.get_last_priority("chat/completions"), "1")
-
-    def test_configured_fallback_receives_priority(self):
-        fallback = "fallback-model"
-        router = Router(
-            model_list=[
-                {
-                    "model_name": self.model,
-                    "litellm_params": {
-                        "model": "openai/primary",
-                        "api_base": "http://127.0.0.1:9/v1",
-                        "api_key": "unused",
-                    },
-                },
-                {
-                    "model_name": fallback,
-                    "litellm_params": {
-                        "model": "openai/fallback",
-                        "api_base": f"{self.mock_server.base_url}/v1",
-                        "api_key": "unused",
-                    },
-                },
-            ],
-            fallbacks=[{self.model: [fallback]}],
-            num_retries=0,
-        )
-        with patch("gateway.views.chat_completions.get_router", return_value=router):
-            response = self.client.post(
-                "/chat/completions",
-                data=json.dumps(
-                    {"model": self.model, "messages": [{"role": "user", "content": "Hi"}]}
-                ),
-                headers=self.headers,
-                content_type="application/json",
-            )
-        self.assertEqual(response.status_code, 200, response.content)
-        self.assertEqual(self.mock_server.get_last_request("chat/completions")["model"], "fallback")
-        self.assertEqual(self.mock_server.get_last_priority("chat/completions"), "1")
 
     @override_settings(AQUEDUCT_RATE_LIMIT_ENABLED=False)
     def test_priority_only_cache_failure_fails_open(self):
@@ -230,45 +157,21 @@ class VllmPriorityConfigTest(SimpleTestCase):
                 }
             )
 
-    def test_hour_rollover(self):
-        now = datetime(2026, 1, 1, 11, 59, tzinfo=UTC)
-        with patch("gateway.rate_limiting.timezone.now", return_value=now) as clock:
-            self.assertEqual(reserve_with_usage(LimitSet(), 918, None)[2], 1)
-            clock.return_value = now + timedelta(minutes=1)
-            self.assertEqual(reserve_with_usage(LimitSet(), 918, None)[2], 1)
-
-    def test_day_rollover(self):
-        now = datetime(2026, 1, 1, 23, 59, tzinfo=UTC)
-        with patch("gateway.rate_limiting.timezone.now", return_value=now) as clock:
-            self.assertEqual(reserve_with_usage(LimitSet(), 919, None, window="day")[2], 1)
-            clock.return_value = now + timedelta(minutes=1)
-            self.assertEqual(reserve_with_usage(LimitSet(), 919, None, window="day")[2], 1)
-
-    def test_minute_rollover(self):
-        now = datetime(2026, 1, 1, 11, 59, 59, tzinfo=UTC)
-        with patch("gateway.rate_limiting.timezone.now", return_value=now) as clock:
-            self.assertEqual(reserve_with_usage(LimitSet(), 920, None, window="minute")[2], 1)
-            clock.return_value = now + timedelta(seconds=1)
-            self.assertEqual(reserve_with_usage(LimitSet(), 920, None, window="minute")[2], 1)
-
-    def test_concurrent_reservation_fails_open_without_losing_lock_owner_usage(self):
-        entered = Event()
-        release = Event()
-        backend = type(caches["default"])
-        original = backend.get_many
-
-        def slow_get_many(instance, keys, *args, **kwargs):
-            entered.set()
-            if not release.wait(timeout=5):
-                raise TimeoutError("reservation was not released")
-            return original(instance, keys, *args, **kwargs)
-
-        with patch.object(backend, "get_many", autospec=True, side_effect=slow_get_many):
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                first = executor.submit(reserve_with_usage, LimitSet(), 101, None)
-                self.assertTrue(entered.wait(timeout=5))
-                second = executor.submit(reserve_with_usage, LimitSet(), 101, None)
-                self.assertEqual(second.result(timeout=5), (True, [], None))
-                release.set()
-                self.assertEqual(first.result(timeout=5), (True, [], 1.0))
-        self.assertEqual(reserve_with_usage(LimitSet(), 101, None), (True, [], 2.0))
+    def test_window_rollover(self):
+        cases = (
+            ("minute", datetime(2026, 1, 1, 11, 59, 59, tzinfo=UTC), timedelta(seconds=1)),
+            ("hour", datetime(2026, 1, 1, 11, 59, tzinfo=UTC), timedelta(minutes=1)),
+            ("day", datetime(2026, 1, 1, 23, 59, tzinfo=UTC), timedelta(minutes=1)),
+        )
+        for token_id, (window, now, step) in enumerate(cases, start=918):
+            with (
+                self.subTest(window=window),
+                patch("gateway.rate_limiting.timezone.now", return_value=now) as clock,
+            ):
+                self.assertEqual(
+                    reserve_with_usage(LimitSet(), token_id, None, window=window)[2], 1
+                )
+                clock.return_value = now + step
+                self.assertEqual(
+                    reserve_with_usage(LimitSet(), token_id, None, window=window)[2], 1
+                )

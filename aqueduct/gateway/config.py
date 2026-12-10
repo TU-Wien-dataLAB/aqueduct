@@ -62,11 +62,18 @@ def _build_files_api_client() -> openai.AsyncClient:
 def _validate_router_config(config: dict[str, Any]) -> None:
     # RPM belongs to the public model, not to individual SDK deployments.
     limits: dict[str, int | None] = {}
+    priorities: dict[str, str | None] = {}
     for model in config.get("model_list", []):
+        priority = model.get("model_info", {}).get("vllm_priority_window")
+        if priority not in (None, "minute", "hour", "day"):
+            raise RuntimeError("model_info.vllm_priority_window must be minute, hour, or day")
+        name = model.get("model_name")
+        if name in priorities and priorities[name] != priority:
+            raise RuntimeError(f"Conflicting model_info.vllm_priority_window values for '{name}'")
+        priorities[name] = priority
         rpm = model.get("model_info", {}).get("rpm")
         if rpm is not None and (type(rpm) is not int or rpm <= 0):
             raise RuntimeError("model_info.rpm must be a positive integer")
-        name = model.get("model_name")
         if name in limits and limits[name] != rpm:
             raise RuntimeError(f"Conflicting model_info.rpm values for '{name}'")
         limits[name] = rpm
@@ -222,6 +229,25 @@ def get_model_request_limit_multiplier(model_name: str) -> float:
             break
 
     return 1.0
+
+
+def any_vllm_priority_enabled() -> bool:
+    return any(
+        model.get("model_info", {}).get("vllm_priority_window")
+        for model in get_router_config().get("model_list", [])
+    )
+
+
+def model_vllm_priority_window(model_name: str) -> str | None:
+    name = resolve_model(model_name).accounting_name
+    return next(
+        (
+            model.get("model_info", {}).get("vllm_priority_window")
+            for model in get_router_config().get("model_list", [])
+            if model.get("model_name") == name
+        ),
+        None,
+    )
 
 
 @lru_cache(maxsize=1)

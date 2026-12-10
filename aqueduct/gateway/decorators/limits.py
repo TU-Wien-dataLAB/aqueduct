@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 from collections.abc import AsyncGenerator, AsyncIterator
 from functools import lru_cache, wraps
 from typing import TYPE_CHECKING, Any, cast
@@ -12,14 +13,16 @@ from django.core.handlers.asgi import ASGIRequest
 from django.http.response import StreamingHttpResponse
 
 from gateway.config import (
+    any_vllm_priority_enabled,
     get_model_max_parallel_requests,
     get_model_rpm,
     get_router_config,
+    model_vllm_priority_window,
     resolve_model,
 )
 from gateway.decorators.types import AsyncView, ViewResult
 from gateway.model_rate_limiting import check_model_limit
-from gateway.rate_limiting import check_and_reserve
+from gateway.rate_limiting import reserve_with_usage
 from gateway.response_error import error_response
 
 if TYPE_CHECKING:
@@ -380,13 +383,25 @@ def check_token_rate_limits(view_func: AsyncView) -> AsyncView:
         limits = await sync_to_async(token.get_limits)()
         log.debug("Rate limits for Token %r (ID: %s): %s", token.name, token.id, limits)
 
-        if settings.AQUEDUCT_RATE_LIMIT_ENABLED and limits.has_any_rate_limit():
-            model = (kwargs.get("pydantic_model") or {}).get("model")
+        priority_tracking = any_vllm_priority_enabled()
+        enforce = settings.AQUEDUCT_RATE_LIMIT_ENABLED and limits.has_any_rate_limit()
+        model = (kwargs.get("pydantic_model") or {}).get("model")
+        window = (
+            model_vllm_priority_window(model)
+            if priority_tracking and isinstance(model, str)
+            else None
+        )
+        usage = None
+        if enforce or priority_tracking:
             try:
-                allowed, exceeded = await sync_to_async(check_and_reserve)(limits, token.id, model)
+                allowed, exceeded, usage = await sync_to_async(reserve_with_usage)(
+                    limits, token.id, model, enforce_limits=enforce, window=window or "hour"
+                )
             except Exception as e:
                 log.exception("Error checking rate limits for Token %r: %s", token.name, e)
-                return error_response("Internal gateway error checking rate limits", status=500)
+                if enforce:
+                    return error_response("Internal gateway error checking rate limits", status=500)
+                allowed, exceeded = True, []
 
             if not allowed:
                 messages = (
@@ -406,6 +421,10 @@ def check_token_rate_limits(view_func: AsyncView) -> AsyncView:
                     error_message, status=429, headers={"Retry-After": str(retry_after)}
                 )
 
+        if window:
+            kwargs["vllm_priority"] = (
+                min(max(math.floor(usage), 0), 2**31 - 1) if usage is not None else 2**31 - 1
+            )
         return await view_func(request, *args, **kwargs)
 
     return wrapper

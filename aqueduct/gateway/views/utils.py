@@ -42,7 +42,9 @@ def _declared_fields(params_type: Any) -> frozenset[str]:
     return frozenset().union(*(m.__required_keys__ | m.__optional_keys__ for m in members))
 
 
-def router_kwargs(body: Mapping[str, object], params_type: Any) -> dict[str, Any]:
+def router_kwargs(
+    body: Mapping[str, object], params_type: Any, *, vllm_priority: int | None = None
+) -> dict[str, Any]:
     """Build LiteLLM router keyword arguments from a validated request body.
 
     LiteLLM takes routing settings and credentials (`api_base`, `api_key`, `fallbacks`,
@@ -64,6 +66,8 @@ def router_kwargs(body: Mapping[str, object], params_type: Any) -> dict[str, Any
         extra_body = {**client_extra_body, **extra_body}
     if extra_body:
         kwargs["extra_body"] = extra_body
+    if vllm_priority is not None:
+        kwargs["extra_headers"] = {"X-Vllm-Priority": str(vllm_priority)}
     return kwargs
 
 

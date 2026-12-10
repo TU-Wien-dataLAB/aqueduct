@@ -53,7 +53,11 @@ async def completions(
     completion: (
         TextCompletionResponse | TextCompletionStreamWrapper
     ) = await router.atext_completion(
-        **router_kwargs(pydantic_model, openai.types.CompletionCreateParams)
+        **router_kwargs(
+            pydantic_model,
+            openai.types.CompletionCreateParams,
+            vllm_priority=kwargs.get("vllm_priority"),
+        )
     )
     if isinstance(completion, TextCompletionStreamWrapper):
         return RawStreamingResponse(streaming_content=completion, request_log=request_log)

@@ -134,6 +134,12 @@ class MockAPIServer:
         response.raise_for_status()
         return response.json()["body"]
 
+    def get_last_priority(self, path: str) -> str | None:
+        normalized_path = path.strip("/").removeprefix("v1/")
+        response = requests.get(f"{self.base_url}/last_request/{normalized_path}", timeout=1)
+        response.raise_for_status()
+        return response.json()["priority"]
+
     @contextmanager
     def patch_external_api(self, url: str | None = None, config: MockConfig | None = None):
         """Context manager to temporarily patch external OpenAI API calls.

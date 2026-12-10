@@ -222,6 +222,18 @@ There are certain limits configured per-model. These settings live in the router
 config file (the YAML referenced by `LITELLM_ROUTER_CONFIG_FILE_PATH`), under each
 model's `model_info`:
 
+- **`vllm_priority_window`** — set to `minute`, `hour`, or `day` to send
+  `X-Vllm-Priority` on chat completions, completions and responses. Omit it to
+  disable priority. The value is the API key's weighted request count across
+  models in the current UTC window, rounded down; lower values have higher
+  priority. Start vLLM with `--scheduling-policy priority`. Aqueduct does not
+  check whether the upstream server supports priority scheduling.
+
+  Aqueduct counts requests even if the API key has no rate limits or rate limits
+  are disabled. Aqueduct counts a request after it passes the API key's rate
+  limit, even if the model's rate limit blocks it or it fails later. The count
+  may be incomplete just after priority is enabled or if the shared cache is lost.
+
 - **`request_limit_multiplier`** — how expensive a request to this model is against
   the token's request limit. The default is `1.0`, so each request uses one unit of
   the per-minute budget. A value above `1` (e.g. `2`) lets the model consume **more**

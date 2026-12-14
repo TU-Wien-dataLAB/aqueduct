@@ -1,0 +1,69 @@
+# Minimal OGX (formerly Llama Stack) config for local development.
+# OGX serves the upstream Files and Batches API that Aqueduct proxies
+# (AQUEDUCT_FILES_API_URL=http://ogx:8321). Batch requests are sent by OGX
+# straight to OGX_INFERENCE_BASE_URL, not through Aqueduct.
+version: 2
+distro_name: aqueduct-dev
+apis:
+- batches
+- files
+- inference
+providers:
+  inference:
+  - provider_id: openai
+    provider_type: remote::openai
+    config:
+      api_key: ${env.OPENAI_API_KEY:=}
+      base_url: ${env.OGX_INFERENCE_BASE_URL:=https://api.openai.com/v1}
+  files:
+  - provider_id: builtin-files
+    provider_type: inline::localfs
+    config:
+      storage_dir: /.ogx/files
+      metadata_store:
+        table_name: files_metadata
+        backend: sql_default
+  batches:
+  - provider_id: reference
+    provider_type: inline::reference
+    config:
+      max_concurrent_batches: ${env.OGX_MAX_CONCURRENT_BATCHES:=1}
+      sqlstore:
+        table_name: batches
+        backend: sql_default
+storage:
+  backends:
+    kv_default:
+      type: kv_sqlite
+      db_path: /.ogx/kvstore.db
+    sql_default:
+      type: sql_sqlite
+      db_path: /.ogx/sql_store.db
+  stores:
+    metadata:
+      namespace: registry
+      backend: kv_default
+    inference:
+      table_name: inference_store
+      backend: sql_default
+      max_write_queue_size: 10000
+      num_writers: 4
+      enabled: true
+    conversations:
+      table_name: openai_conversations
+      backend: sql_default
+    prompts:
+      table_name: prompts
+      backend: sql_default
+# Aqueduct strips the provider prefix from litellm_params.model when it
+# rewrites batch files (openai/gpt-4.1-nano -> gpt-4.1-nano), so register the
+# models under those bare names.
+registered_resources:
+  models:
+  - metadata: {}
+    model_id: gpt-4.1-nano
+    provider_id: openai
+    provider_model_id: gpt-4.1-nano
+    model_type: llm
+server:
+  port: 8321

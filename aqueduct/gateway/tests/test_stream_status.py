@@ -8,11 +8,11 @@ Streaming requests only learn their final status when the stream ends:
 
 import asyncio
 import json
+import runpy
 import threading
 from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
-import tiktoken
 from asgiref.sync import sync_to_async
 from django.db import connections
 from django.test import TestCase, TransactionTestCase
@@ -22,6 +22,7 @@ from litellm.types.utils import Usage as LitellmUsage
 from openai.types.responses import ResponseTextDeltaEvent
 from pydantic import BaseModel
 
+from gateway.config import get_tokenizer
 from gateway.rate_limiting import get_per_token_usage
 from gateway.response_type import RawStreamingResponse, _build_incomplete_usage
 from gateway.tests.utils.base import ChatCompletionsBase
@@ -254,7 +255,7 @@ class _DeltaEvent(BaseModel):
 
 
 def _o200k_count(text: str) -> int:
-    return len(tiktoken.get_encoding("o200k_base").encode(text, disallowed_special=()))
+    return len(get_tokenizer().encode(text, disallowed_special=()))
 
 
 class AbortedAndFailedStreamTokenUsageTests(TestCase):
@@ -269,6 +270,34 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
         return await Request.objects.acreate(
             token=self.token, model="gpt-4.1-nano", method="POST", path=path
         )
+
+    def test_asgi_startup_requires_tokenizer(self) -> None:
+        with (
+            patch("django.core.asgi.get_asgi_application") as setup,
+            patch("gateway.config.get_tokenizer", side_effect=OSError("missing tokenizer")),
+            self.assertRaisesRegex(OSError, "missing tokenizer"),
+        ):
+            runpy.run_module("aqueduct.asgi")
+        setup.assert_called_once_with()
+
+    async def test_encoding_failure_warns_and_still_records_499(self) -> None:
+        async def fake_stream():
+            yield _chunk()
+
+        request_log = await self._make_request_log()
+        response = RawStreamingResponse(streaming_content=fake_stream(), request_log=request_log)
+        stream = _underlying_stream(response)
+        await anext(stream)
+        with (
+            patch.object(get_tokenizer(), "encode", side_effect=ValueError),
+            self.assertLogs("aqueduct", level="WARNING") as logs,
+        ):
+            await stream.aclose()
+
+        self.assertIn("Failed to count text tokens", logs.output[0])
+        await request_log.arefresh_from_db()
+        self.assertEqual(request_log.status_code, 499)
+        self.assertEqual(request_log.output_tokens, 0)
 
     async def test_client_close_mid_stream_estimates_and_records_token_usage(self) -> None:
         prompt_text = "Explain rate limiting in one sentence."

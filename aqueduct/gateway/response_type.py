@@ -3,10 +3,9 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
-from functools import lru_cache, reduce
+from functools import reduce
 from typing import Any, Literal, TypeVar
 
-import tiktoken
 from asgiref.sync import sync_to_async
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection
@@ -21,6 +20,7 @@ from litellm.types.utils import Usage as UsageModel
 from mcp.types import JSONRPCMessage
 from pydantic import BaseModel
 
+from gateway.config import get_tokenizer
 from gateway.rate_limiting import record_token_usage
 from management.models import Request, Usage
 
@@ -116,8 +116,6 @@ def _apply_transforms(chunk: T, transforms: list[Callable[[T], T]]) -> T:
     return reduce(lambda obj, tr: tr(obj), transforms, chunk)
 
 
-TOKENIZER_ENCODING = "o200k_base"
-
 _VISIBLE_TEXT_DELTA_EVENTS = (
     "response.output_text.delta",
     "response.function_call_arguments.delta",
@@ -125,29 +123,14 @@ _VISIBLE_TEXT_DELTA_EVENTS = (
 )
 
 
-@lru_cache(maxsize=1)
-def _get_tokenizer() -> tiktoken.Encoding:
-    return tiktoken.get_encoding(TOKENIZER_ENCODING)
-
-
-def preload_tokenizer() -> None:
-    """Warm the ``o200k_base`` BPE tokenizer so requests never download or parse it."""
-    try:
-        _get_tokenizer()
-    except Exception:
-        log.warning(
-            "Failed to preload tiktoken %s encoding at startup", TOKENIZER_ENCODING, exc_info=True
-        )
-
-
 def _count_text_tokens(text: str) -> int:
     """Estimate BPE token count for ``text`` using tiktoken's ``o200k_base`` encoding."""
     if not text:
         return 0
     try:
-        return len(_get_tokenizer().encode(text, disallowed_special=()))
+        return len(get_tokenizer().encode(text, disallowed_special=()))
     except Exception:
-        log.debug("Failed to count text tokens with tiktoken", exc_info=True)
+        log.warning("Failed to count text tokens with tiktoken, assuming zero", exc_info=True)
         return 0
 
 

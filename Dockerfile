@@ -15,16 +15,17 @@ WORKDIR /app
 # Copy dependency file for layer caching
 COPY ./pyproject.toml /app/pyproject.toml
 
-# Install Python dependencies and pre-download the o200k_base tokenizer
-RUN uv pip install --prefix=/install ".[postgresql]" && \
-    TIKTOKEN_CACHE_DIR=/install/share/tiktoken_cache python -c "import site, sys; site.addsitedir(f'/install/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'); import tiktoken; tiktoken.get_encoding('o200k_base')" && \
-    chmod -R a+rX /install/share/tiktoken_cache
+# Install Python dependencies
+RUN uv pip install --prefix=/install ".[postgresql]"
 
 # Final image
 FROM base AS final
 
 # Copy installed Python packages
 COPY --from=builder /install /usr/local
+
+# Pre-download the tokenizer (keep in sync with TOKENIZER_ENCODING in gateway/config.py)
+RUN python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
 
 # Create a user, so that the processes in the containers don't run as root
 RUN groupadd -g 1000 aqueduct && useradd -u 1000 -g 1000 -r aqueduct

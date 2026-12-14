@@ -1,10 +1,13 @@
+import asyncio
 from typing import Any
 
+import openai.types
 from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods, require_POST
+from openai import AsyncOpenAI
 from openai.types.batch_create_params import BatchCreateParams
 from pydantic import TypeAdapter
 
@@ -22,6 +25,45 @@ from management.models import Batch, BatchStatus, FileObject, Token
 
 from .files import sync_batch_file_if_needed
 
+UNFINISHED_STATUSES = (*Batch.RUNNING, BatchStatus.CANCELLING)
+"""Statuses of a batch whose state can still change upstream."""
+
+LIMITED_STATUSES = (BatchStatus.VALIDATING, BatchStatus.IN_PROGRESS)
+"""Statuses of a batch that count toward MAX_USER_BATCHES / MAX_TEAM_BATCHES.
+
+Not 'cancelling': an upstream that loses a running batch (e.g. OGX after a hard restart)
+leaves it 'cancelling' forever, which would lock the user out (#271).
+"""
+
+
+async def refresh_batch(
+    batch_obj: Batch, token: Token, client: AsyncOpenAI, *, raise_on_error: bool = False
+) -> openai.types.Batch | None:
+    """
+    Reload a batch from upstream, link its output/error files, and return the upstream batch
+    with Aqueduct's file IDs, or None when upstream can't return it.
+
+    When output_file_id or error_file_id exist in the upstream response but don't have
+    local FileObject records, create them lazily (owned by `token`).
+    """
+    remote_batch = await batch_obj.areload_from_upstream(client, raise_on_error=raise_on_error)
+    if remote_batch is None:
+        return None
+
+    output_file_obj = await sync_batch_file_if_needed(
+        remote_batch.output_file_id, token, client, batch_obj, "output_file"
+    )
+    error_file_obj = await sync_batch_file_if_needed(
+        remote_batch.error_file_id, token, client, batch_obj, "error_file"
+    )
+
+    remote_batch.input_file_id = batch_obj.input_file_id
+    if output_file_obj:
+        remote_batch.output_file_id = output_file_obj.id
+    if error_file_obj:
+        remote_batch.error_file_id = error_file_obj.id
+    return remote_batch
+
 
 @csrf_exempt
 @require_http_methods(["GET", "POST"])
@@ -38,7 +80,7 @@ async def batches(
     **kwargs: Any,
 ) -> RawJsonResponse:
     """
-    GET /batches - list user's batches from local DB
+    GET /batches - list user's batches from local DB, reloading unfinished ones from upstream
     POST /batches - create a new batch on upstream
     """
     if request.method == "GET":
@@ -47,12 +89,22 @@ async def batches(
         else:
             batch_qs = Batch.objects.filter(token__user=token.user)
 
-        batch_objects = [
-            b.model.model_dump()
+        batch_list = [
+            b
             async for b in batch_qs.order_by("-created_at").select_related(
                 "input_file", "output_file", "error_file"
             )
         ]
+        unfinished = [b for b in batch_list if b.status in UNFINISHED_STATUSES]
+        if unfinished:
+            try:
+                client = get_files_api_client()
+            except ValueError:
+                pass
+            else:
+                await asyncio.gather(*(refresh_batch(b, token, client) for b in unfinished))
+
+        batch_objects = [b.model.model_dump() for b in batch_list]
 
         return RawJsonResponse(
             {"object": "list", "data": batch_objects, "has_more": False}, status=200
@@ -64,22 +116,27 @@ async def batches(
         return error_response("Invalid request body", status=400)
 
     # Check batch limit before creating batch (for upstream quota management)
-    max_batches = settings.MAX_USER_BATCHES
     if token.service_account:
-        active_count = await Batch.objects.filter(
-            token__service_account__team=token.service_account.team,
-            status__in=[BatchStatus.VALIDATING, BatchStatus.IN_PROGRESS, BatchStatus.CANCELLING],
-        ).acount()
+        active_qs = Batch.objects.filter(
+            token__service_account__team=token.service_account.team, status__in=LIMITED_STATUSES
+        )
         limit = settings.MAX_TEAM_BATCHES
     else:
-        active_count = await Batch.objects.filter(
-            token__user=token.user,
-            status__in=[BatchStatus.VALIDATING, BatchStatus.IN_PROGRESS, BatchStatus.CANCELLING],
-        ).acount()
-        limit = max_batches
+        active_qs = Batch.objects.filter(token__user=token.user, status__in=LIMITED_STATUSES)
+        limit = settings.MAX_USER_BATCHES
 
-    if active_count >= limit:
-        return error_response(f"Batch limit reached ({limit})", status=403)
+    if await active_qs.acount() >= limit:
+        # Local statuses only change on reload, so batches that finished upstream may
+        # still count here. Reload them and count again before rejecting.
+        try:
+            client = get_files_api_client()
+        except ValueError:
+            pass
+        else:
+            active = [b async for b in active_qs.select_related("input_file")]
+            await asyncio.gather(*(refresh_batch(b, token, client) for b in active))
+        if await active_qs.acount() >= limit:
+            return error_response(f"Batch limit reached ({limit})", status=403)
 
     try:
         client = get_files_api_client()
@@ -164,26 +221,10 @@ async def batch(
     except ValueError:
         return error_response("Files API not configured", status=503)
 
-    remote_batch = await batch_obj.areload_from_upstream(client)
+    remote_batch = await refresh_batch(batch_obj, token, client, raise_on_error=True)
 
     if remote_batch is None:
         return error_response("Batch not found.", param="batch_id", status=404)
-
-    # Create local FileObject records for output/error files if missing
-    # (inherit ownership from input_file token)
-    output_file_obj = await sync_batch_file_if_needed(
-        remote_batch.output_file_id, token, client, batch_obj, "output_file"
-    )
-    error_file_obj = await sync_batch_file_if_needed(
-        remote_batch.error_file_id, token, client, batch_obj, "error_file"
-    )
-
-    # Ensure file IDs in the response data match our local records
-    remote_batch.input_file_id = batch_obj.input_file_id
-    if output_file_obj:
-        remote_batch.output_file_id = output_file_obj.id
-    if error_file_obj:
-        remote_batch.error_file_id = error_file_obj.id
 
     return RawJsonResponse(remote_batch, status=200)
 

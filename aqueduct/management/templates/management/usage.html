@@ -10,6 +10,9 @@
             <span>{% blocktranslate with name=selected_token.name %}for the key <span class="font-mono">{{ name }}</span>{% endblocktranslate %}</span>
             <a class="link-plain" href="{% querystring token=None rows=None %}">{% translate "Show all keys" %}</a>
         {% endif %}
+        {% if range_label %}
+            <span>{% if range_widened %}{% blocktranslate with range=range_label %}{{ range }}, widened to whole UTC days{% endblocktranslate %}{% else %}{% blocktranslate with range=range_label %}{{ range }} UTC{% endblocktranslate %}{% endif %}</span>
+        {% endif %}
     </div>
 {% endblock %}
 {% block body %}
@@ -47,6 +50,15 @@
             <button type="button" id="custom-toggle" class="btn btn-sm join-item"{% if selected_span == 'custom' %} aria-current="true"{% endif %} aria-controls="custom-range" aria-expanded="{% if selected_span == 'custom' %}true{% else %}false{% endif %}">{% translate "Custom" %}</button>
         </nav>
 
+        <details class="dropdown">
+            <summary class="btn btn-sm" title="{% translate 'Calendar months and years, in UTC' %}">{{ selected_calendar|default:_("Calendar") }}{% icon "chevron" small=True extra_class="rotate-90" %}</summary>
+            <ul class="dropdown-content menu z-10 mt-2 w-44 rounded-box border border-base-300 bg-base-200 p-2">
+                {% for value, label in calendar_spans %}
+                    <li><a href="{% querystring span=value start=None end=None %}"{% if value == selected_span %} class="menu-active" aria-current="page"{% endif %}>{{ label }}</a></li>
+                {% endfor %}
+            </ul>
+        </details>
+
         <div id="custom-range" class="flex flex-wrap items-center gap-2{% if selected_span != 'custom' %} hidden{% endif %}">
             <input id="custom-start" type="datetime-local" lang="de" max="{{ now_utc_iso }}" class="input input-sm" value="{{ custom_start }}" placeholder="YYYY-MM-DD HH:MM" aria-label="{% translate 'Start' %}"/>
             <span class="muted">{% translate "to" %}</span>
@@ -57,6 +69,8 @@
             {% endif %}
             <span class="muted text-xs">UTC</span>
         </div>
+
+        <a class="btn btn-sm btn-ghost sm:ml-auto" href="{% url 'usage_export' %}{% querystring rows=None %}" download>{% translate "Export CSV" %}</a>
         {% if custom_error %}
             <div class="alert alert-error w-full px-3 py-2 text-sm" role="alert">{% icon "failed" small=True %}<span>{{ custom_error }}</span></div>
         {% endif %}
@@ -65,7 +79,11 @@
     {% if retention_warning %}
         <div class="alert alert-warning" role="alert">
             {% icon "warning" %}
-            <span>{% blocktranslate with days=retention_days %}The selected time frame exceeds the data retention period of {{ days }} days. Data older than {{ days }} days may be incomplete.{% endblocktranslate %}</span>
+            {% if retention_warning == "usage" %}
+                <span>{% blocktranslate with days=retention_days %}The selected time frame reaches back past the {{ days }} days for which daily usage is kept. Usage older than {{ days }} days may be incomplete.{% endblocktranslate %}</span>
+            {% else %}
+                <span>{% blocktranslate with days=retention_days %}The selected time frame reaches back past the {{ days }} days for which individual requests are kept. Minutes and hours older than {{ days }} days may be incomplete; time frames of more than 2 days show older usage per day.{% endblocktranslate %}</span>
+            {% endif %}
         </div>
     {% endif %}
 
@@ -127,12 +145,21 @@
                             <tr>
                                 <td>
                                     {% if not selected_org %}
-                                        <a class="link-plain row-link block truncate" href="{% querystring org=row.org_id token=None rows=None %}" title="{{ row.name }}">{{ row.name|default:_("No organization") }}</a>
+                                        {% if row.deleted %}
+                                            <div class="truncate" title="{{ row.name }}">{{ row.name }}</div>
+                                            <div class="muted truncate text-xs">{% translate "Deleted organization" %}</div>
+                                        {% else %}
+                                            <a class="link-plain row-link block truncate" href="{% querystring org=row.org_id token=None rows=None %}" title="{{ row.name }}">{{ row.name|default:_("No organization") }}</a>
+                                        {% endif %}
                                     {% elif selected_token %}
-                                        <div class="truncate font-mono" title="{{ row.user_id }}">{{ row.user_id|default:_("Not sent") }}</div>
+                                        {% if row.not_split %}
+                                            <div class="muted truncate">{% translate "Older than 2 days, not split by user ID" %}</div>
+                                        {% else %}
+                                            <div class="truncate font-mono" title="{{ row.user_id }}">{{ row.user_id|default:_("Not sent") }}</div>
+                                        {% endif %}
                                     {% else %}
                                         {% if row.token_id in openable %}<a class="link-plain row-link block truncate font-mono" href="{% url 'token_detail' row.token_id %}" title="{{ row.name }}">{{ row.name }}</a>{% else %}<div class="truncate font-mono" title="{{ row.name }}">{{ row.name }}</div>{% endif %}
-                                        <div class="muted truncate text-xs">{% if row.service_account_name %}{% blocktranslate with team=row.team_name %}Service account · {{ team }}{% endblocktranslate %}{% elif row.owner_id == user.id %}{% translate "You" %}{% else %}{{ row.user_email }}{% endif %}</div>
+                                        <div class="muted truncate text-xs">{% if row.deleted %}{% translate "Deleted key" %} · {% endif %}{% if row.service_account_name %}{% blocktranslate with team=row.team_name %}Service account · {{ team }}{% endblocktranslate %}{% elif row.owner_id == user.id %}{% translate "You" %}{% else %}{{ row.user_email }}{% endif %}</div>
                                     {% endif %}
                                 </td>
                                 {% include "management/_token_bar.html" with busiest=items_busiest %}

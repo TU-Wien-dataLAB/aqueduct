@@ -22,12 +22,7 @@ from django.db.models import Q
 from gateway import config
 from gateway.config import MCPServerConfig
 from management.models import AccessEffect, AccessRule, Resource, ResourceKind, Token, UserProfile
-from management.models.resource import (
-    SUBJECT_LABEL_RELATIONS,
-    RuleSubject,
-    SubjectField,
-    subject_field_of,
-)
+from management.models.resource import SUBJECT_LABEL_RELATIONS, RuleSubject, SubjectField
 
 Principal = Token | AbstractBaseUser
 
@@ -39,7 +34,7 @@ class ResourceAccess:
     explanation: str
 
 
-def _chain(principal: Principal) -> list[RuleSubject]:
+def _chain(principal: Principal) -> list[tuple[SubjectField, RuleSubject]]:
     if isinstance(principal, Token):
         return principal.rule_subjects()
     return UserProfile.rule_subjects_of(principal)
@@ -80,15 +75,15 @@ def resource_access(
         resources = resources.filter(config_id__in=list(config_ids))
 
     chain = _chain(principal)
-    levels = [subject_field_of(subject) for subject in chain]
+    levels = [level for level, _ in chain]
     subjects = Q()
-    for level, subject in zip(levels, chain, strict=True):
+    for level, subject in chain:
         subjects |= Q((level, subject))
     rules: dict[int, dict[SubjectField, AccessRule]] = defaultdict(dict)
     for rule in AccessRule.objects.filter(subjects, resource__in=resources).select_related(
         *SUBJECT_LABEL_RELATIONS
     ):
-        rules[rule.resource_id][rule.subject_field] = rule  # type: ignore[index]
+        rules[rule.resource_id][rule.subject_field] = rule
 
     return [_decide(resource, rules[resource.pk], levels) for resource in resources]
 

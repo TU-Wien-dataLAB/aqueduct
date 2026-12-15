@@ -342,27 +342,11 @@ class AccessRuleForm(forms.ModelForm):
         return cleaned
 
 
-class AccessRuleFormSet(forms.BaseInlineFormSet):
-    def clean(self) -> None:
-        super().clean()
-        subjects = set()
-        for form in self.forms:
-            if not hasattr(form, "cleaned_data") or form.cleaned_data.get("DELETE"):
-                continue
-            for field in SUBJECT_FIELDS:
-                if (subject := form.cleaned_data.get(field)) is not None:
-                    # A form with errors may already report a saved rule for this subject.
-                    if (field, subject.pk) in subjects and not form.errors:
-                        form.add_error(field, f"This {field} already has a rule above.")
-                    subjects.add((field, subject.pk))
-
-
 class AccessRuleInline(admin.TabularInline):
     """A resource's rules in the order they are checked, ending with the * rule."""
 
     model = AccessRule
     form = AccessRuleForm
-    formset = AccessRuleFormSet
     extra = 0
     autocomplete_fields = ("org", "team", "user", "token")
     template = "admin/management/resource/rules_inline.html"
@@ -399,31 +383,14 @@ class ResourceChoiceField(forms.ModelChoiceField):
         return obj.name
 
 
-class SubjectAccessRuleFormSet(forms.BaseInlineFormSet):
-    def clean(self) -> None:
-        super().clean()
-        resources = set()
-        for form in self.forms:
-            if not hasattr(form, "cleaned_data") or form.cleaned_data.get("DELETE"):
-                continue
-            if (resource := form.cleaned_data.get("resource")) is not None:
-                if resource.pk in resources and not form.errors:
-                    form.add_error("resource", "This resource already has a rule above.")
-                resources.add(resource.pk)
-
-
 class SubjectAccessRuleInline(admin.TabularInline):
     """The rules naming one org, team, user or token for one kind of resource."""
 
     model = AccessRule
-    formset = SubjectAccessRuleFormSet
     fields = ("resource", "effect")
     extra = 0
     classes = ("aq-subject-rules",)
     kind: ResourceKind
-
-    class Media:
-        js = ("js/admin_access_rules.js",)
 
     def get_queryset(self, request) -> QuerySet:
         return (
@@ -930,9 +897,7 @@ class ResourceAdmin(admin.ModelAdmin):
     @admin.display(description="Rules")
     def rule_summary(self, obj: Resource) -> str:
         order = {field: index for index, field in enumerate(RULE_ORDER)}
-        rules = sorted(
-            obj.rules.all(), key=lambda r: (order.get(r.subject_field, len(order)), r.subject_label)
-        )
+        rules = sorted(obj.rules.all(), key=lambda r: (order[r.subject_field], r.subject_label))
         return "; ".join(
             [*(f"{r.effect} {r.subject_label}" for r in rules), f"* {obj.default_effect}"]
         )

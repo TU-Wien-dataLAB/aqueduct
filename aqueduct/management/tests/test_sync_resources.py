@@ -109,10 +109,9 @@ class SyncResourcesTest(TestCase):
         self.sync()
 
         self.configure([model("nano", "nano-id")], None)
-        output = self.sync()
+        self.sync()
 
         self.assertIn((ResourceKind.MCP_SERVER, "search-id", "search", False, False), self.state())
-        self.assertIn(str(self.mcp_path), output)
 
     def test_invalid_connection_files_fail_without_changes(self):
         self.configure([model("nano", "nano-id")], {"search": server("search-id")})

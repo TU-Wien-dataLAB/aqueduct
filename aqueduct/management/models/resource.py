@@ -1,9 +1,7 @@
-from functools import cache
-from typing import ClassVar, Literal, cast
+from typing import ClassVar, Literal
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser
-from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 
@@ -130,7 +128,6 @@ class AccessRule(models.Model):
             *(
                 models.UniqueConstraint(
                     fields=["resource", field],
-                    condition=Q(**{f"{field}__isnull": False}),
                     name=f"unique_access_rule_per_{field}",
                     violation_error_message=f"This {field} already has a rule for this resource.",
                 )
@@ -142,37 +139,15 @@ class AccessRule(models.Model):
         return f"{self.subject_label}: {self.effect}"
 
     @property
-    def subject_field(self) -> SubjectField | None:
-        return next((f for f in SUBJECT_FIELDS if getattr(self, f"{f}_id") is not None), None)
+    def subject_field(self) -> SubjectField:
+        return next(f for f in SUBJECT_FIELDS if getattr(self, f"{f}_id") is not None)
 
     @property
     def subject_label(self) -> str:
         field = self.subject_field
-        if field is None:
-            return "(no subject)"
         subject = getattr(self, field)
         if field == "user":
             return f"user {subject.email or subject.username}"
         if field == "token":
             return f"token {subject} of {subject.user.email or subject.user.username}"
         return f"{field} {subject}"
-
-    def clean(self) -> None:
-        super().clean()
-        chosen = [f for f in SUBJECT_FIELDS if getattr(self, f"{f}_id") is not None]
-        if len(chosen) != 1:
-            raise ValidationError("Choose exactly one org, team, user or token for each rule.")
-
-
-@cache
-def _subject_fields() -> dict[type[models.Model], SubjectField]:
-    return {
-        cast("type[models.Model]", AccessRule._meta.get_field(field).related_model): field
-        for field in SUBJECT_FIELDS
-    }
-
-
-def subject_field_of(subject: RuleSubject) -> SubjectField:
-    """The AccessRule foreign key that names this subject, found by the key's target model.
-    Reads the model from ``_meta``, which also sees through ``request.user``'s lazy wrapper."""
-    return _subject_fields()[cast("type[models.Model]", subject._meta.concrete_model)]

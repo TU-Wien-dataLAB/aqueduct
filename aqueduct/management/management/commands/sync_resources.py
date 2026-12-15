@@ -8,11 +8,10 @@ when a resource with the same ID returns.
 
 from typing import Any
 
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from gateway.config import get_mcp_config, get_router_config, mcp_config_exists
+from gateway.config import get_mcp_config, get_router_config
 from management.models import Resource, ResourceKind
 
 
@@ -34,11 +33,6 @@ class Command(BaseCommand):
                 model["model_info"]["id"]: model["model_name"]
                 for model in get_router_config().get("model_list", [])
             }
-            if not mcp_config_exists():
-                self.stderr.write(
-                    f"MCP config file {settings.MCP_CONFIG_FILE_PATH} not found; "
-                    "no MCP servers are configured."
-                )
             servers = {server["id"]: name for name, server in get_mcp_config().items()}
         except RuntimeError as e:
             raise CommandError(str(e)) from e

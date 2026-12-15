@@ -14,7 +14,7 @@ from management.models.user_profile import UserProfile
 
 if typing.TYPE_CHECKING:
     from management.models import Org, Team
-    from management.models.resource import RuleSubject
+    from management.models.resource import RuleSubject, SubjectField
 
 
 class Token(LimitMixin, models.Model):
@@ -128,13 +128,14 @@ class Token(LimitMixin, models.Model):
         """
         super().clean()
 
-    def rule_subjects(self) -> list["RuleSubject"]:
-        """Subjects whose access rules apply to the token, most specific first:
+    def rule_subjects(self) -> list[tuple["SubjectField", "RuleSubject"]]:
+        """The rule subjects that apply to the token with the AccessRule field naming each,
+        most specific first:
         token -> team -> org for a service account, else token -> user -> org."""
         if self.service_account is not None:
             team = self.service_account.team
-            return [self, team, team.org]
-        return [self, *UserProfile.rule_subjects_of(self.user)]
+            return [("token", self), ("team", team), ("org", team.org)]
+        return [("token", self), *UserProfile.rule_subjects_of(self.user)]
 
     def _get_obj_hierarchy(self) -> "tuple[UserProfile | Team, Org]":
         token_instance = Token.objects.select_related(

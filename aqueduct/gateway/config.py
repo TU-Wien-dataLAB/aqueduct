@@ -347,15 +347,11 @@ def _validate_mcp_ids(servers: dict[str, Any]) -> None:
         ids.add(server_id)
 
 
-def mcp_config_exists() -> bool:
-    return Path(settings.MCP_CONFIG_FILE_PATH).is_file()
-
-
 @lru_cache(maxsize=1)
 def get_mcp_config() -> dict[str, MCPServerConfig]:
     """Configured MCP servers by name; none when the MCP config file does not exist."""
     path = settings.MCP_CONFIG_FILE_PATH
-    if not mcp_config_exists():
+    if not Path(path).is_file():
         log.warning("MCP config file %s not found; no MCP servers are configured", path)
         return {}
     try:

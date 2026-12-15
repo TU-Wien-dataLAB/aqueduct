@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from django.contrib.auth.models import AbstractBaseUser
 
     from management.models import Request, Token
-    from management.models.resource import RuleSubject
+    from management.models.resource import RuleSubject, SubjectField
 
 log = logging.getLogger("aqueduct")
 
@@ -143,14 +143,15 @@ class UserProfile(LimitMixin, models.Model):
             # No need for the try/except ValueError, as self.pk ensures the instance is saved.
 
     @staticmethod
-    def rule_subjects_of(user: "AbstractBaseUser") -> list["RuleSubject"]:
-        """Subjects whose access rules apply to the user, most specific first:
+    def rule_subjects_of(user: "AbstractBaseUser") -> list[tuple["SubjectField", "RuleSubject"]]:
+        """The rule subjects that apply to the user with the AccessRule field naming each,
+        most specific first:
         user -> org. A user without a profile has no org."""
         try:
             org: Org = user.profile.org  # type: ignore[attr-defined]
         except ObjectDoesNotExist:
-            return [user]
-        return [user, org]
+            return [("user", user)]
+        return [("user", user), ("org", org)]
 
     def is_admin(self) -> bool:
         """A platform admin: the global `admin` group."""

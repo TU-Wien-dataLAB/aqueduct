@@ -162,7 +162,7 @@ class ResourceAdminTest(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "This org already has a rule above.")
+        self.assertContains(response, "Please correct the duplicate data for org.")
         self.assertFalse(AccessRule.objects.exists())
 
     def test_a_new_rule_for_a_subject_with_a_saved_rule_says_so_once(self):
@@ -172,7 +172,7 @@ class ResourceAdminTest(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "This org already has a rule for this resource.", count=1)
-        self.assertNotContains(response, "already has a rule above")
+        self.assertNotContains(response, "Please correct the duplicate data")
         self.assertEqual(AccessRule.objects.get().effect, AccessEffect.ALLOW)
 
     def test_rules_are_listed_in_check_order_and_end_with_everyone(self):
@@ -385,7 +385,7 @@ class SubjectAccessRulesTest(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "This resource already has a rule above.")
+        self.assertContains(response, "Please correct the duplicate data for resource.")
         self.assertFalse(AccessRule.objects.exists())
 
     def test_a_new_rule_for_a_resource_with_a_saved_rule_says_so_once(self):

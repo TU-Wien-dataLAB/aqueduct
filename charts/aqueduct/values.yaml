@@ -85,8 +85,15 @@ celery:
   # broker instead.
   brokerUrl: ""
   workerConcurrency: 1
+  # Days to keep raw requests (at least 3). Requests of days not yet rolled up
+  # into the daily usage are kept until the rollup covers them.
   requestRetentionDays: 7
+  # Cron schedule (UTC) of the request, file and batch cleanup.
   schedule: "0 4 * * *"
+  # Cron schedule (UTC) of the rollup of finished days into the daily usage.
+  usageRollupSchedule: "0 2 * * *"
+  # Days to keep the daily usage. Leave empty to keep it forever.
+  usageAggregateRetentionDays: ""
   workerDeployment:
     replicas: 1
     nodeSelector: {}

@@ -148,6 +148,12 @@ Usage:
   value: {{ .Values.celery.requestRetentionDays | quote }}
 - name: REQUEST_RETENTION_SCHEDULE
   value: {{ .Values.celery.schedule | quote }}
+- name: USAGE_ROLLUP_SCHEDULE
+  value: {{ .Values.celery.usageRollupSchedule | quote }}
+{{- if .Values.celery.usageAggregateRetentionDays }}
+- name: USAGE_AGGREGATE_RETENTION_DAYS
+  value: {{ .Values.celery.usageAggregateRetentionDays | quote }}
+{{- end }}
 - name: SILKY_ENABLED
 {{- if .Values.silk.enabled }}
   value: "True"

@@ -5,6 +5,7 @@ from django.apps import AppConfig, apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import caches
+from django.core.checks import register
 from django.core.exceptions import ObjectDoesNotExist
 from django.db.models import Q
 from django.db.models.signals import post_migrate, post_save
@@ -19,6 +20,10 @@ class AqueductManagementConfig(AppConfig):
     name = "management"
 
     def ready(self):
+        from management.checks import check_request_retention
+
+        register(check_request_retention)
+
         @receiver(post_migrate, sender=self, dispatch_uid="limit_access_key_expiration", weak=False)
         def limit_access_key_expiration(using, **kwargs):
             days = settings.MAX_ACCESS_KEY_EXPIRATION_DAYS

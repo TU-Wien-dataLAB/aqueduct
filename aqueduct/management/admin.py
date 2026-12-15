@@ -24,6 +24,7 @@ from gateway.rate_limiting import get_per_token_usage
 from management.models import (
     AccessRule,
     Batch,
+    DailyUsage,
     FileObject,
     LimitSet,
     MCPServerResource,
@@ -32,6 +33,7 @@ from management.models import (
     Request,
     Resource,
     ResourceKind,
+    RolledUpDay,
     ServiceAccount,
     Snippet,
     SnippetType,
@@ -667,6 +669,44 @@ class RequestAdmin(admin.ModelAdmin):
         "user_id",
     )
     list_filter: ClassVar[list] = ["status_code", "model", "token"]
+
+
+class ReadOnlyAdmin(admin.ModelAdmin):
+    """Shows records that only scheduled tasks write."""
+
+    def has_add_permission(self, request) -> bool:
+        return False
+
+    def has_change_permission(self, request, obj=None) -> bool:
+        return False
+
+    def has_delete_permission(self, request, obj=None) -> bool:
+        return False
+
+
+@admin.register(DailyUsage)
+class DailyUsageAdmin(ReadOnlyAdmin):
+    list_display: ClassVar[tuple] = (
+        "day",
+        "token_name",
+        "token_kind",
+        "user_email",
+        "team_name",
+        "org_name",
+        "model",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+    )
+    list_filter: ClassVar[list] = ["day", "token_kind", "model"]
+    search_fields: ClassVar[tuple] = ("token_name", "user_email", "team_name", "org_name")
+    ordering: ClassVar[tuple] = ("-day",)
+
+
+@admin.register(RolledUpDay)
+class RolledUpDayAdmin(ReadOnlyAdmin):
+    list_display: ClassVar[tuple] = ("day", "rolled_up_at")
+    ordering: ClassVar[tuple] = ("-day",)
 
 
 @admin.register(ServiceAccount)

@@ -8,7 +8,8 @@ from django.utils.translation import gettext_lazy as _
 from django.views.generic import TemplateView
 
 from gateway.config import get_router_config
-from management.resource_access import available_models
+from management.models import ResourceKind
+from management.resource_access import available_models, awaiting_approval
 
 CATEGORIES = {
     "chat": (_("Chat"), {"chat", "completion", "responses"}),
@@ -22,7 +23,7 @@ CATEGORIES = {
 
 class ModelListView(LoginRequiredMixin, TemplateView):
     """The models available to the user by type, searchable by name and alias, with one
-    model's details."""
+    model's details. Superusers are also told which models await approval."""
 
     template_name = "management/model_list.html"
 
@@ -79,6 +80,7 @@ class ModelListView(LoginRequiredMixin, TemplateView):
                 next(iter(listed or models.values()), None),
             ),
             default_parallel=config.get("default_max_parallel_requests"),
+            awaiting_approval=awaiting_approval(self.request.user, ResourceKind.MODEL),
             site_host=f"{self.request.scheme}://{self.request.get_host()}",
         )
         return context

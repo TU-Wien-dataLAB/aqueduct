@@ -5,6 +5,11 @@
 {% block heading %}{% translate "MCP servers" %}{% endblock %}
 {% block subheading %}<p class="muted">{% translate "Model Context Protocol (MCP) servers available to you through Aqueduct. Call them with your API keys." %}</p>{% endblock %}
 {% block body %}
+{% if awaiting_approval %}
+    {% blocktranslate count n=awaiting_approval|length asvar heading %}{{ n }} MCP server is waiting for approval{% plural %}{{ n }} MCP servers are waiting for approval{% endblocktranslate %}
+    {% url "admin:management_mcpserverresource_changelist" as review_url %}
+    {% include "management/_awaiting_approval.html" with pending=awaiting_approval heading=heading review_url=review_url %}
+{% endif %}
 {% if error %}
     <div class="alert alert-error" role="alert">{% icon "failed" %}<span>{% blocktranslate %}Error loading MCP servers: {{ error }}{% endblocktranslate %}</span></div>
 {% endif %}

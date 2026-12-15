@@ -1,12 +1,14 @@
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.views.generic import TemplateView
 
-from management.resource_access import available_mcp_servers
+from management.models import ResourceKind
+from management.resource_access import available_mcp_servers, awaiting_approval
 
 
 class MCPServersView(LoginRequiredMixin, TemplateView):
     """
-    Displays the configured MCP servers available to the user.
+    Displays the configured MCP servers available to the user. Superusers are also told
+    which servers await approval.
     """
 
     template_name = "management/mcp_servers.html"
@@ -20,5 +22,6 @@ class MCPServersView(LoginRequiredMixin, TemplateView):
         except RuntimeError as e:
             context["mcp_servers"] = {}
             context["error"] = str(e)
+        context["awaiting_approval"] = awaiting_approval(self.request.user, ResourceKind.MCP_SERVER)
 
         return context

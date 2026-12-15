@@ -1,0 +1,62 @@
+name: Nightly Property Tests
+
+# The Hypothesis property tests with random seeds and many more examples than the PR
+# check. Each failed run opens its own issue with the failing example.
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  properties:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Property Tests
+        id: tests
+        env:
+          HYPOTHESIS_PROFILE: thorough
+          TESTS_USE_MOCK_API: "False"
+          DJANGO_LOG_LEVEL: WARNING
+          OIDC_OP_JWKS_ENDPOINT: https://example.com/application/o/example/jwks/
+        run: |
+          set -o pipefail
+          cd aqueduct
+          uv run python manage.py test gateway management --tag property 2>&1 | tee ../property-tests.log
+
+      - name: Open an issue for the failure
+        if: failure() && steps.tests.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "The nightly property tests failed on $(git rev-parse --short HEAD): $RUN_URL"
+            echo
+            echo "To reproduce it, add the \`@reproduce_failure(...)\` line from the output below to the test,"
+            echo "or run \`HYPOTHESIS_PROFILE=thorough uv run python manage.py test gateway management --tag property\`"
+            echo "in \`aqueduct/\`. Once it's fixed, keep the failing input as an \`@example(...)\` on the test."
+            echo
+            echo '```'
+            # From the first failure to the end, within GitHub's issue size limit.
+            sed -n '/^======/,$p' property-tests.log | tail -c 60000
+            echo '```'
+          } > issue.md
+          gh label create property-tests --color D93F0B \
+            --description "Failures found by the nightly property tests" --force
+          gh issue create --title "Nightly property tests failed on $(date -u +%F)" \
+            --body-file issue.md --label property-tests

@@ -208,12 +208,26 @@ class RawStreamingResponse(StreamingHttpResponse):
             yield STREAM_ERROR_EVENT
 
 
+def _token_count(value: object) -> int:
+    """Return a token count from an upstream response: a non-negative int, or else 0.
+
+    A missing count (``None``) is common and silently 0. Any other value that is not a
+    non-negative int (a negative number, a float, a string, ...) is logged, so that a
+    provider sending unexpected usage shows up in the logs instead of breaking accounting.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    if value is not None:
+        log.warning("Ignoring the invalid token count %r in an upstream response.", value)
+    return 0
+
+
 def get_token_usage(data: dict[str, Any] | BaseModel) -> Usage:
     """Retrieves token usage information from the raw response data.
 
     Note that if the response data does not match the expected format, or does
     not contain the usage information, the returned token usage will be wrong,
-    i.e. set to 0.
+    i.e. set to 0. Every count is a non-negative int: an invalid one counts as 0.
 
     Args:
         data: The raw response data (or content's chunk for streaming responses),
@@ -227,22 +241,26 @@ def get_token_usage(data: dict[str, Any] | BaseModel) -> Usage:
         # LiteLLM models implement `.get()` method, but the OpenAI ones - don't.
         usage = data.get("usage")
         if isinstance(usage, (dict, UsageModel)):
-            input_tokens = usage.get("prompt_tokens") or usage.get("input_tokens", 0)
-            output_tokens = usage.get("completion_tokens") or usage.get("output_tokens", 0)
+            input_tokens = _token_count(usage.get("prompt_tokens")) or _token_count(
+                usage.get("input_tokens")
+            )
+            output_tokens = _token_count(usage.get("completion_tokens")) or _token_count(
+                usage.get("output_tokens")
+            )
             details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
             cached_input_tokens = 0
             if isinstance(details, dict):
-                cached_input_tokens = details.get("cached_tokens") or 0
+                cached_input_tokens = _token_count(details.get("cached_tokens"))
             elif details is not None:
-                cached_input_tokens = getattr(details, "cached_tokens", 0) or 0
+                cached_input_tokens = _token_count(getattr(details, "cached_tokens", None))
             output_details = usage.get("completion_tokens_details") or usage.get(
                 "output_tokens_details"
             )
             reasoning_tokens = 0
             if isinstance(output_details, dict):
-                reasoning_tokens = output_details.get("reasoning_tokens") or 0
+                reasoning_tokens = _token_count(output_details.get("reasoning_tokens"))
             elif output_details is not None:
-                reasoning_tokens = getattr(output_details, "reasoning_tokens", 0) or 0
+                reasoning_tokens = _token_count(getattr(output_details, "reasoning_tokens", None))
             return Usage(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
@@ -257,8 +275,8 @@ def get_token_usage(data: dict[str, Any] | BaseModel) -> Usage:
             tokens = meta.get("tokens")
             if isinstance(tokens, dict):
                 return Usage(
-                    input_tokens=tokens.get("input_tokens") or 0,
-                    output_tokens=tokens.get("output_tokens") or 0,
+                    input_tokens=_token_count(tokens.get("input_tokens")),
+                    output_tokens=_token_count(tokens.get("output_tokens")),
                     cached_input_tokens=0,
                     reasoning_tokens=0,
                 )
@@ -269,20 +287,13 @@ def get_token_usage(data: dict[str, Any] | BaseModel) -> Usage:
         if not usage and hasattr(data, "response"):
             usage = getattr(data.response, "usage", None)
         if usage:
-            try:
-                input_tokens = usage.input_tokens
-                output_tokens = usage.output_tokens
-            except AttributeError:
-                input_tokens = output_tokens = 0
             details = getattr(usage, "input_tokens_details", None)
-            cached_input_tokens = getattr(details, "cached_tokens", 0) or 0
             output_details = getattr(usage, "output_tokens_details", None)
-            reasoning_tokens = getattr(output_details, "reasoning_tokens", 0) or 0
             return Usage(
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cached_input_tokens=cached_input_tokens,
-                reasoning_tokens=reasoning_tokens,
+                input_tokens=_token_count(getattr(usage, "input_tokens", None)),
+                output_tokens=_token_count(getattr(usage, "output_tokens", None)),
+                cached_input_tokens=_token_count(getattr(details, "cached_tokens", None)),
+                reasoning_tokens=_token_count(getattr(output_details, "reasoning_tokens", None)),
             )
 
     return Usage(input_tokens=0, output_tokens=0)

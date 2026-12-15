@@ -160,6 +160,12 @@ class Scope:
         )
 
     @classmethod
+    def teams(cls, teams: Any) -> "Scope":
+        """The service-account keys of `teams`, a list or queryset of teams; on the aggregate,
+        of the team each key had when its day was rolled up."""
+        return cls(Q(token__service_account__team__in=teams), Q(team__in=teams))
+
+    @classmethod
     def keys(cls, tokens: Any) -> "Scope":
         """The rows of `tokens`, a key, a list of keys or ids, or a queryset of keys."""
         if isinstance(tokens, Token | int):

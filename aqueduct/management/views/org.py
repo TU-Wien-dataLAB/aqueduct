@@ -1,9 +1,7 @@
 # management/views/org.py
 
-from datetime import timedelta
-
 from django.contrib import messages
-from django.db.models import Count, QuerySet, Sum
+from django.db.models import QuerySet
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
@@ -13,7 +11,9 @@ from django.views.generic import TemplateView, UpdateView, View
 
 from management.forms import OrgLimitsForm
 from management.models import LimitSet, Org
+from management.usage_data import Period, Scope, usage_rows, utc_midnight
 from management.views.base import ORG_SESSION_KEY, BaseAqueductView
+from management.views.requests import SPANS
 
 
 class OrgView(BaseAqueductView, TemplateView):
@@ -26,18 +26,15 @@ class OrgView(BaseAqueductView, TemplateView):
         # Pass org admin status and list of teams to the template
         context["is_org_admin"] = self.is_org_admin()
         teams = list(self.get_teams_for_user())
-        week = (
-            self.profile.visible_requests(self.org)
-            .filter(token__service_account__team__in=teams)
-            .filter(timestamp__gte=timezone.now() - timedelta(days=7))
-            .values("token__service_account__team")
-            .annotate(
-                requests=Count("id"),
-                tokens=Sum("input_tokens", default=0) + Sum("output_tokens", default=0),
-            )
-            .order_by()
-        )
-        by_team = {row["token__service_account__team"]: row for row in week}
+        # The last 7 days as the Usage page's 7 days: from UTC midnight, old days from the
+        # daily aggregate.
+        now = timezone.now()
+        week = Period.of(utc_midnight(now - SPANS["1w"]), now, now)
+        by_team: dict[int, dict[str, int]] = {}
+        for row in usage_rows(Scope.teams(teams), week, None, "team"):
+            figures = by_team.setdefault(row["item"], {"requests": 0, "tokens": 0})
+            figures["requests"] += row["requests"]
+            figures["tokens"] += row["input"] + row["output"]
         for team in teams:
             team.week = by_team.get(team.id)  # type: ignore[attr-defined]
         context["teams"] = teams

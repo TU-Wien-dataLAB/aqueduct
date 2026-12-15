@@ -1,6 +1,7 @@
+import datetime as dt
 import itertools
 from collections.abc import Iterable
-from datetime import datetime, time, timedelta
+from datetime import timedelta
 from typing import ClassVar
 
 from django import forms
@@ -9,7 +10,8 @@ from django.contrib import messages
 from django.contrib.messages import get_messages
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Max, OuterRef, Q, QuerySet, Subquery
+from django.db.models import Count, OuterRef, Q, QuerySet, Subquery, Sum
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
@@ -31,53 +33,65 @@ from django.views.generic import (
 from gateway.config import get_router_config
 from gateway.rate_limiting import get_per_token_usage
 from management.forms import TokenCreateForm
-from management.models import LimitSet, Request, ServiceAccount, Token
+from management.models import DailyUsage, LimitSet, Request, ServiceAccount, Token
+from management.usage_data import Period, Scope, usage_rows, utc_midnight
+from management.usage_rollup import day_start
 from management.views.base import BaseAqueductView
-from management.views.usage import (
-    model_rows,
-    show_requests,
-    spark,
-    usage_charts,
-    usage_rows,
-    usage_series,
-)
+from management.views.requests import SPANS
+from management.views.usage import model_rows, show_requests, spark, usage_charts, usage_series
 
 NEW_KEY_TAG = "token-regenerated-key"
 """The message tag that carries a new key's secret to the next page, which shows it once."""
 
 
-def last_used(key: str = "pk") -> Subquery:
-    """The time of the newest request of the key at `key`: one step into the (token, timestamp)
-    index per key, where Max over a join reads every request of every key."""
+def last_used(key: str = "pk") -> Coalesce:
+    """The time of the newest request of the key at `key`: its newest raw row, or once those
+    are deleted, the newest request of its newest day in the daily aggregate. Raw rows are
+    deleted oldest first and only of rolled-up days, so any raw row left is the newest. Each
+    side is one step into an index per key, (token, timestamp) and (token, day), where Max over
+    a join reads every request of every key."""
     newest = Request.objects.filter(token=OuterRef(key)).order_by("-timestamp")
-    return Subquery(newest.values("timestamp")[:1])
+    newest_day = DailyUsage.objects.filter(token=OuterRef(key)).order_by("-day", "-last_request_at")
+    return Coalesce(
+        Subquery(newest.values("timestamp")[:1]), Subquery(newest_day.values("last_request_at")[:1])
+    )
 
 
 def add_week(tokens: Iterable[Token]) -> None:
-    """Give each key `week`, a spark of its requests on each of the last 7 days."""
-    days = [timezone.localdate() - timedelta(days=n) for n in range(6, -1, -1)]
-    midnights = [
-        timezone.make_aware(datetime.combine(day, time.min))
-        for day in [*days, days[-1] + timedelta(days=1)]
-    ]
+    """Give each key `week`, a spark of its requests on each of the last 7 UTC days, the old
+    days from the daily aggregate."""
+    now = timezone.now()
+    days = [now.astimezone(dt.UTC).date() - timedelta(days=n) for n in range(6, -1, -1)]
+    midnights = [day_start(day) for day in [*days, days[-1] + timedelta(days=1)]]
+    week = Period.of(midnights[0], midnights[-1], now)
     tokens = list(tokens)
+    ids = [token.id for token in tokens]
     # A row per key with a count per day, not a row per key and day: PostgreSQL then expects
     # as few groups as there are keys and aggregates in parallel. Counting the timestamp, which
     # every request has, keeps the query to the columns of the (token, timestamp) index, so
-    # PostgreSQL can answer from the index without reading the requests.
+    # PostgreSQL can answer from the index without reading the requests. The days that read
+    # the aggregate count nothing here.
     per_day = {
         f"day{n}": Count("timestamp", filter=Q(timestamp__gte=start, timestamp__lt=end))
         for n, (start, end) in enumerate(itertools.pairwise(midnights))
     }
     counts = {
         row.pop("token_id"): row
-        for row in Request.objects.filter(
-            token_id__in=[token.id for token in tokens], timestamp__gte=midnights[0]
-        )
+        for row in Request.objects.filter(week.raw, token_id__in=ids)
         .values("token_id")
         .annotate(**per_day)
         .order_by()
     }
+    # The aggregate's days, a row per key and day from the (token, day) index.
+    if week.daily_runs:
+        daily = (
+            DailyUsage.objects.filter(week.daily, token_id__in=ids)
+            .values_list("token_id", "day")
+            .annotate(Sum("requests"))
+            .order_by()
+        )
+        for token_id, day, requests in daily:
+            counts.setdefault(token_id, {})[f"day{days.index(day)}"] = requests
     for token in tokens:
         found = counts.get(token.id, {})
         token.week = spark(  # type: ignore[attr-defined]
@@ -221,22 +235,22 @@ class TokenDetailView(BaseAqueductView, DetailView):
     context_object_name = "token"
 
     def get_queryset(self) -> QuerySet[Token]:
-        return self.profile.visible_tokens().select_related("service_account__team", "user")
+        tokens = self.profile.visible_tokens().select_related("service_account__team", "user")
+        return tokens.annotate(last_used=last_used())
 
     def get_context_data(self, **kwargs) -> dict[str, object]:
         context = super().get_context_data(**kwargs)
         token: Token = self.object
         limits = token.get_limits()
         usage = get_per_token_usage([token.id])[token.id]
-        # The last 7 days, drawn as the Usage page draws them.
+        # The last 7 days, drawn as the Usage page draws them: from UTC midnight, old days
+        # from the daily aggregate.
         now = timezone.now()
-        start = now - timedelta(days=7)
-        week = usage_rows(
-            self.profile.visible_requests().filter(token=token, timestamp__gte=start), "day"
-        )
+        period = Period.of(utc_midnight(now - SPANS["1w"]), now, now)
+        week = usage_rows(Scope.keys(token), period, "day")
         log = f"{reverse('requests')}?key={token.pk}"
         context.update(
-            charts=usage_charts(usage_series(week, "day", start, now), "day"),
+            charts=usage_charts(usage_series(week, "day", period.start, now), "day"),
             per_model=model_rows(
                 week, lambda model: f"{log}&span=1w&{urlencode({'model': model})}"
             ),
@@ -245,7 +259,7 @@ class TokenDetailView(BaseAqueductView, DetailView):
             team=token.service_account.team if token.service_account else None,
             own=token.user_id == self.request.user.id and token.service_account is None,
             limit_rows=limits.rows(usage),
-            last_used=token.requests.aggregate(last=Max("timestamp"))["last"],
+            last_used=token.last_used,  # type: ignore[attr-defined]
             new_key=next(
                 (
                     str(message.message)

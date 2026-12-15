@@ -8,7 +8,7 @@ from typing import Any
 
 from django.conf import settings
 from django.contrib.humanize.templatetags.humanize import intcomma
-from django.db.models import F, Q, QuerySet
+from django.db.models import Q
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
 from django.utils import timezone
@@ -20,7 +20,7 @@ from django.views.generic import TemplateView
 
 from gateway.config import get_router_config
 from management import usage_data
-from management.models import Org, Request, Token
+from management.models import Org, Token
 from management.templatetags.ui import compact, percent
 from management.usage_data import (
     DAILY_STEPS,
@@ -31,7 +31,6 @@ from management.usage_data import (
     Period,
     Scope,
     key_labels,
-    request_rows,
     utc_midnight,
 )
 from management.views.base import BaseAqueductView
@@ -143,13 +142,6 @@ def _bars(
 def spark(points: list[tuple[str, float]], show: Callable[[float], str]) -> list[dict[str, Any]]:
     """A small bar chart for _spark.html: a bar per (heading, amount), scaled to the largest."""
     return _bars(points, lambda amount: (("i", "", amount),), show)[0]
-
-
-def usage_rows(reqs: QuerySet[Request], step: str, by: str | None = None) -> list[dict[str, Any]]:
-    """The FIGURES of the requests per `step` long time bucket (`period`), model, and the
-    request field `by` (`item`), in one pass, from raw rows only. The Usage page reads the
-    daily aggregate too, with `usage_data.usage_rows`, which returns rows of this shape."""
-    return request_rows(reqs, step, F(by) if by else None)
 
 
 def _grouped(rows: list[dict[str, Any]], key: Callable[[dict[str, Any]], Any]) -> dict[Any, list]:

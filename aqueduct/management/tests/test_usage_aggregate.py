@@ -1,4 +1,5 @@
-"""The Usage page and its CSV export read old days from the daily usage aggregate."""
+"""The Usage page, its CSV export, the key pages and the org page read old days from the daily
+usage aggregate, and show a key's last use from it once its raw rows are gone."""
 
 import csv
 import io
@@ -13,7 +14,7 @@ from django.urls import reverse
 from management.models import DailyUsage, Org, Request, RolledUpDay, ServiceAccount, TokenKind
 from management.tests.helpers import RoleWorld, make_token, make_user
 from management.usage_data import Period, Scope, usage_rows
-from management.usage_rollup import day_start, roll_up_usage
+from management.usage_rollup import day_start, roll_up_day, roll_up_usage
 
 NOW = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
 TODAY = NOW.date()
@@ -611,3 +612,230 @@ class UsageDataTests(AggregateWorld):
     def test_minute_and_hour_reports_cannot_read_the_aggregate(self):
         with self.assertRaises(ValueError):
             usage_rows(Scope.everything(), self.week, "hour")
+
+
+def counts(bars: list[dict]) -> list[int]:
+    """The request counts of a spark's bars, from their texts like "2 requests"."""
+    return [int(bar["text"].split()[0].replace(",", "")) for bar in bars]
+
+
+class KeyListAggregateTests(AggregateWorld):
+    """The keys lists' requests per day of the last 7 UTC days read old days from the
+    aggregate."""
+
+    def weeks(self, user, url: str) -> dict[str, list[int]]:
+        context = self.as_user(user).get(reverse(url)).context
+        if url == "tokens":
+            keys = [*context["tokens"], *(sa.token for sa in context["service_accounts"])]
+        else:
+            keys = list(context["keys"])
+        return {key.name: counts(key.week) for key in keys}
+
+    def check_week(self, key_name: str, expected: list[int]) -> None:
+        for user, url in ((self.member, "tokens"), (self.org_admin, "all_keys")):
+            with self.subTest(url=url):
+                self.assertEqual(self.weeks(user, url)[key_name], expected)
+
+    def test_old_days_come_from_the_aggregate(self):
+        self.request(self.member_key, at(ago(7), 23, 59))
+        self.request(self.member_key, at(ago(6), 0, 5))
+        self.request(self.member_key, at(ago(6), 23))
+        self.request(self.member_key, at(ago(4)), model="whisper-1")
+        self.request(self.member_key, at(ago(1)))
+        self.request(self.member_key, at(TODAY, 9))
+        self.request(self.pipeline_key, at(ago(5)))
+        self.roll_up_and_forget()
+        self.assertEqual(Request.objects.count(), 2)
+        self.check_week("member-laptop", [2, 0, 1, 0, 0, 1, 1])
+        self.check_week("pipeline", [0, 1, 0, 0, 0, 0, 0])
+
+    def test_the_last_three_days_read_raw_rows_even_when_rolled_up(self):
+        for days in (1, 2, 3):
+            self.request(self.member_key, at(ago(days), 6))
+        roll_up_usage(self.now)
+        # Requests that reach the raw rows after the rollup show which source a day reads.
+        for days in (1, 2, 3):
+            self.request(self.member_key, at(ago(days), 7))
+        self.check_week("member-laptop", [0, 0, 0, 1, 2, 2, 0])
+
+    def test_an_unmarked_old_day_reads_raw(self):
+        for days in (5, 4):
+            self.request(self.member_key, at(ago(days)))
+        roll_up_usage(self.now)
+        # The rollup of the older day failed: no rows, no mark.
+        DailyUsage.objects.filter(day=ago(5)).delete()
+        RolledUpDay.objects.filter(day=ago(5)).delete()
+        Request.objects.filter(timestamp__date=ago(4)).delete()
+        self.check_week("member-laptop", [0, 1, 1, 0, 0, 0, 0])
+
+    def test_the_lists_do_not_query_per_key(self):
+        self.request(self.member_key, at(ago(5)))
+        self.request(self.member_key, at(TODAY, 8))
+        roll_up_usage(self.now)
+        queries = {}
+        for user, url in ((self.member, "tokens"), (self.org_admin, "all_keys")):
+            self.as_user(user).get(reverse(url))  # Warm the session and caches.
+            with CaptureQueriesContext(connection) as captured:
+                self.client.get(reverse(url))
+            queries[url] = len(captured)
+            bars = [q for q in captured if 'SUM("management_dailyusage"."requests")' in q["sql"]]
+            self.assertEqual(len(bars), 1, url)
+        desktop = make_token(self.member, "member-desktop")
+        pipeline2 = ServiceAccount.objects.create(name="pipeline2", team=self.team)
+        pipeline2_key = make_token(self.team_admin, "pipeline2", service_account=pipeline2)
+        for key in (desktop, pipeline2_key):
+            self.request(key, at(ago(5)))
+            self.request(key, at(TODAY, 8))
+        RolledUpDay.objects.filter(day=ago(5)).delete()
+        roll_up_day(ago(5))
+        for user, url in ((self.member, "tokens"), (self.org_admin, "all_keys")):
+            self.as_user(user).get(reverse(url))
+            with self.subTest(url=url), self.assertNumQueries(queries[url]):
+                self.client.get(reverse(url))
+        self.assertEqual(self.weeks(self.member, "tokens")["pipeline2"], [0, 1, 0, 0, 0, 0, 1])
+
+
+class KeyPageAggregateTests(AggregateWorld):
+    """A key's page reads the old days of its last 7 UTC days from the aggregate."""
+
+    def week(self, key) -> tuple[list[tuple], dict[str, int]]:
+        context = self.as_user(self.org_admin).get(reverse("token_detail", args=[key.id])).context
+        per_model = [(row["model"], row["requests"], row["input"]) for row in context["per_model"]]
+        (bars,) = [b for name, *_, b in context["charts"]["metrics"] if name == "requests"]
+        self.assertEqual(bars[0]["heading"], "8 Dec")
+        self.assertEqual(len(bars), 8)
+        return per_model, {
+            bar["heading"]: n for bar, n in zip(bars, counts(bars), strict=True) if n
+        }
+
+    def test_old_days_come_from_the_aggregate(self):
+        self.request(self.solo_key, at(ago(8), 23, 59), input_tokens=1)
+        self.request(self.solo_key, at(ago(7), 0, 30), input_tokens=2)
+        self.request(self.solo_key, at(ago(5)), model="whisper-1", input_tokens=4)
+        self.request(self.solo_key, at(ago(1)), input_tokens=8)
+        self.request(self.solo_key, at(TODAY, 9), input_tokens=16)
+        self.request(self.member_key, at(ago(5)), input_tokens=32)
+        self.roll_up_and_forget()
+        per_model, by_day = self.week(self.solo_key)
+        self.assertEqual(per_model, [("gpt-4.1-nano", 3, 26), ("whisper-1", 1, 4)])
+        self.assertEqual(by_day, {"8 Dec": 1, "10 Dec": 1, "14 Dec": 1, "15 Dec": 1})
+
+    def test_the_last_three_days_read_raw_rows_even_when_rolled_up(self):
+        for days in (1, 2, 3):
+            self.request(self.solo_key, at(ago(days), 6))
+        roll_up_usage(self.now)
+        for days in (1, 2, 3):
+            self.request(self.solo_key, at(ago(days), 7))
+        per_model, by_day = self.week(self.solo_key)
+        self.assertEqual(per_model, [("gpt-4.1-nano", 5, 0)])
+        self.assertEqual(by_day, {"12 Dec": 1, "13 Dec": 2, "14 Dec": 2})
+
+    def test_an_unmarked_old_day_reads_raw(self):
+        for days in (5, 4):
+            self.request(self.solo_key, at(ago(days)))
+        roll_up_usage(self.now)
+        DailyUsage.objects.filter(day=ago(5)).delete()
+        RolledUpDay.objects.filter(day=ago(5)).delete()
+        Request.objects.filter(timestamp__date=ago(4)).delete()
+        self.assertEqual(self.week(self.solo_key)[1], {"10 Dec": 1, "11 Dec": 1})
+
+
+class OrgTeamsAggregateTests(AggregateWorld):
+    """The org page's 7 days of requests and tokens per team read old days from the
+    aggregate."""
+
+    def weeks(self, user) -> dict:
+        page = self.as_user(user).get(reverse("org"))
+        return {team.name: team.week for team in page.context["teams"]}
+
+    def test_old_days_come_from_the_aggregate(self):
+        self.request(self.pipeline_key, at(ago(8), 23, 59), input_tokens=1)
+        self.request(self.pipeline_key, at(ago(7), 0, 30), input_tokens=2)
+        self.request(self.pipeline_key, at(ago(5)), input_tokens=4, output_tokens=1)
+        self.request(self.pipeline_key, at(ago(1)), input_tokens=8)
+        self.request(self.pipeline_key, at(TODAY, 9), input_tokens=16)
+        self.request(self.member_key, at(ago(5)), input_tokens=1000)
+        self.roll_up_and_forget()
+        for user in (self.org_admin, self.member):
+            with self.subTest(user=user.username):
+                weeks = self.weeks(user)
+                self.assertEqual(weeks["NLP Lab"], {"requests": 4, "tokens": 31})
+                self.assertIsNone(weeks.get("Robotics"))
+
+    def test_the_last_three_days_read_raw_rows_even_when_rolled_up(self):
+        for days in (1, 2, 3):
+            self.request(self.pipeline_key, at(ago(days), 6), input_tokens=1)
+        roll_up_usage(self.now)
+        for days in (1, 2, 3):
+            self.request(self.pipeline_key, at(ago(days), 7), input_tokens=1)
+        self.assertEqual(self.weeks(self.org_admin)["NLP Lab"], {"requests": 5, "tokens": 5})
+
+    def test_an_unmarked_old_day_reads_raw(self):
+        self.request(self.pipeline_key, at(ago(5)), input_tokens=1)
+        self.request(self.pipeline_key, at(ago(4)), input_tokens=10)
+        roll_up_usage(self.now)
+        DailyUsage.objects.filter(day=ago(5)).delete()
+        RolledUpDay.objects.filter(day=ago(5)).delete()
+        Request.objects.filter(timestamp__date=ago(4)).delete()
+        self.assertEqual(self.weeks(self.org_admin)["NLP Lab"], {"requests": 2, "tokens": 11})
+
+    def test_each_viewer_counts_only_the_teams_listed_for_them(self):
+        foreign = ServiceAccount.objects.create(name="foreign-sa", team=self.foreign_team)
+        self.request(make_token(self.foreigner, "foreign-sa", service_account=foreign), at(ago(5)))
+        self.request(self.pipeline_key, at(ago(5)))
+        self.roll_up_and_forget()
+        self.assertEqual(set(self.weeks(self.org_admin)), {"NLP Lab", "Robotics"})
+        self.assertEqual(self.weeks(self.org_admin)["NLP Lab"], {"requests": 1, "tokens": 0})
+        self.assertEqual(self.weeks(self.other_org_admin)["Foreign"], {"requests": 1, "tokens": 0})
+
+
+class LastUsedTests(AggregateWorld):
+    """A key's last use is its newest raw row, or the aggregate's once the raw rows are gone."""
+
+    def last_used(self) -> dict[str, dict]:
+        """Each key's last use per page that shows it."""
+        tokens = self.as_user(self.member).get(reverse("tokens")).context
+        all_keys = self.as_user(self.org_admin).get(reverse("all_keys")).context
+        found: dict[str, dict] = {}
+        for key in (self.solo_key, self.member_key, self.pipeline_key):
+            detail = self.as_user(self.org_admin).get(reverse("token_detail", args=[key.id]))
+            found[key.name] = {"detail": detail.context["last_used"]}
+        found["member-laptop"]["tokens"] = tokens["tokens"][0].last_used
+        found["pipeline"]["tokens"] = tokens["service_accounts"][0].last_used
+        for key in all_keys["keys"]:
+            found[key.name]["all_keys"] = key.last_used
+        return found
+
+    def test_the_newest_raw_row_while_there_are_any(self):
+        self.request(self.member_key, at(ago(10), 15))
+        self.request(self.member_key, at(ago(1), 9))
+        self.request(self.pipeline_key, at(ago(10), 15))
+        self.roll_up_and_forget()
+        self.request(self.member_key, at(TODAY, 8))
+        found = self.last_used()
+        self.assertEqual(
+            found["member-laptop"], dict.fromkeys(found["member-laptop"], at(TODAY, 8))
+        )
+        self.assertEqual(len(found["member-laptop"]), 3)
+
+    def test_the_aggregate_once_the_raw_rows_are_gone(self):
+        self.request(self.member_key, at(ago(12), 20))
+        self.request(self.member_key, at(ago(10), 12), model="whisper-1")
+        self.request(self.member_key, at(ago(10), 15))
+        self.request(self.member_key, at(ago(10), 13), model="dall-e-2")
+        self.request(self.pipeline_key, at(ago(20), 9))
+        self.roll_up_and_forget()
+        self.assertFalse(Request.objects.exists())
+        found = self.last_used()
+        self.assertEqual(
+            found["member-laptop"], dict.fromkeys(found["member-laptop"], at(ago(10), 15))
+        )
+        self.assertEqual(found["pipeline"], dict.fromkeys(found["pipeline"], at(ago(20), 9)))
+        self.assertEqual(len(found["pipeline"]), 3)
+
+    def test_nothing_without_any_use(self):
+        self.request(self.member_key, at(ago(10)))
+        self.roll_up_and_forget()
+        self.assertEqual(self.last_used()["solo-laptop"], {"detail": None, "all_keys": None})
+        page = self.as_user(self.solo).get(reverse("token_detail", args=[self.solo_key.id]))
+        self.assertContains(page, "Never used")

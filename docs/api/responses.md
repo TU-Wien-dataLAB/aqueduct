@@ -61,9 +61,11 @@ The Responses API includes access controls for tool usage:
 
 ### MCP (Model Context Protocol) Tools
 - MCP tools are supported through server-based integration
-- Each MCP tool must reference a configured server via `server_label`
-- The token must have access to the specified MCP server
-- Tokens can exclude specific MCP servers through their configuration
+- Each MCP tool references a configured server by its Aqueduct URL in `server_url`
+  (`https://your-aqueduct-domain.com/mcp-servers/{name}/mcp`); `server_label` is a free-form name
+- The token must have access to the MCP server; the server's own upstream URL is subject to the
+  same access rules
+- Other servers are external and allowed only if the deployment enables external MCP servers
 - Missing or unauthorized MCP servers result in 404 errors
 
 For detailed information about MCP server configuration and usage, see the [Model Context Protocol (MCP)](mcp.md) documentation.
@@ -159,7 +161,9 @@ response = client.responses.create(
         {
             "type": "mcp",
             "name": "search_web",
-            "server_label": "search",  # Must be configured and accessible to token
+            "server_label": "search",
+            # Must be configured and accessible to the token
+            "server_url": "https://your-aqueduct-domain.com/mcp-servers/search/mcp",
             "description": "Search the web for information",
         }
     ],

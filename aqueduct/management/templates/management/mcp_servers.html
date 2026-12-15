@@ -3,7 +3,7 @@
 
 {% block title %}{% translate "MCP servers" %} · {{ block.super }}{% endblock %}
 {% block heading %}{% translate "MCP servers" %}{% endblock %}
-{% block subheading %}<p class="muted">{% translate "Model Context Protocol (MCP) servers available through Aqueduct. Call them with any of your API keys." %}</p>{% endblock %}
+{% block subheading %}<p class="muted">{% translate "Model Context Protocol (MCP) servers available to you through Aqueduct. Call them with your API keys." %}</p>{% endblock %}
 {% block body %}
 {% if error %}
     <div class="alert alert-error" role="alert">{% icon "failed" %}<span>{% blocktranslate %}Error loading MCP servers: {{ error }}{% endblocktranslate %}</span></div>
@@ -43,7 +43,7 @@
 <section class="card max-w-2xl bg-base-200">
     <div class="card-body">
         <h2 class="card-title">{% translate "No MCP servers available" %}</h2>
-        <p class="muted">{% translate "No MCP servers are currently configured. Please check your MCP configuration file." %}</p>
+        <p class="muted">{% translate "No MCP server is available to you. An admin approves each server and decides who may use it." %}</p>
     </div>
 </section>
 {% endif %}

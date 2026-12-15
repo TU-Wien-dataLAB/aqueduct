@@ -54,7 +54,7 @@ class MCPRelayLifecycleTest(TransactionTestCase):
     def setUp(self):
         super().setUp()
         self.url = reverse("gateway:mcp_server", kwargs={"name": MCP_SERVER})
-        patcher = patch("gateway.views.mcp.get_mcp_config", return_value=MCP_CONFIG)
+        patcher = patch("gateway.config.get_mcp_config", return_value=MCP_CONFIG)
         patcher.start()
         self.addCleanup(patcher.stop)
 

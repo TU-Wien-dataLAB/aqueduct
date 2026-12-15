@@ -7,5 +7,5 @@ data:
     {{- if .Values.mcpConfig }}
     {{ toJson .Values.mcpConfig | nindent 4 }}
     {{- else }}
-    {{ "{}" | nindent 4 }}
+    {{ `{"mcpServers": {}}` | nindent 4 }}
     {{- end }}

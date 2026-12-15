@@ -8,6 +8,7 @@ from django.utils.translation import gettext_lazy as _
 from django.views.generic import TemplateView
 
 from gateway.config import get_router_config
+from management.resource_access import available_models
 
 CATEGORIES = {
     "chat": (_("Chat"), {"chat", "completion", "responses"}),
@@ -20,17 +21,17 @@ CATEGORIES = {
 
 
 class ModelListView(LoginRequiredMixin, TemplateView):
-    """The router's models by type, searchable by name and alias, with one model's details."""
+    """The models available to the user by type, searchable by name and alias, with one
+    model's details."""
 
     template_name = "management/model_list.html"
 
     def get_context_data(self, **kwargs: Any) -> dict[str, object]:
         context = super().get_context_data(**kwargs)
-        config = deepcopy(get_router_config())
-        models: dict[str, dict[str, Any]] = {}
-        # LiteLLM balances load over entries that repeat a name; the first one describes it.
-        for model in config.get("model_list", []):
-            models.setdefault(model["model_name"], model)
+        config = get_router_config()
+        models: dict[str, dict[str, Any]] = {
+            model["model_name"]: model for model in deepcopy(available_models(self.request.user))
+        }
         for model in models.values():
             litellm_params: dict[str, Any] = model.get("litellm_params") or {}
             if not litellm_params.get("api_key", "").startswith("os.environ/"):

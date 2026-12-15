@@ -13,8 +13,17 @@ from aqueduct.celery import delete_expired_files_and_batches
 from gateway.config import get_router_config
 from gateway.tests.utils import _build_chat_headers
 from gateway.tests.utils.base import GatewayFilesTestCase
+from management.models import (
+    AccessEffect,
+    AccessRule,
+    Org,
+    Resource,
+    ResourceKind,
+    ServiceAccount,
+    Team,
+    Token,
+)
 from management.models import FileObject as FileObjectModel
-from management.models import ServiceAccount, Team, Token
 from mock_api.mock_configs import MockConfig
 
 User = get_user_model()
@@ -405,6 +414,32 @@ class TestFilesAPI(GatewayFilesTestCase):
         error_message = resp.json()["error"]["message"]
         self.assertIn("bad-2", error_message)
         self.assertIn("not-configured-model", error_message)
+
+    def test_batch_file_with_denied_model_is_rejected_like_an_unknown_model(self):
+        resource = Resource.objects.get(kind=ResourceKind.MODEL, name="dall-e-2")
+        AccessRule.objects.create(
+            resource=resource, effect=AccessEffect.DENY, org=Org.objects.get(name="E060")
+        )
+        batch_file = SimpleUploadedFile(
+            "batch.jsonl",
+            (
+                b'{"custom_id":"good-1","method":"POST","url":"/v1/chat/completions",'
+                b'"body":{"model":"main","messages":[{"role":"user","content":"hi"}]}}\n'
+                b'{"custom_id":"denied-2","method":"POST","url":"/v1/images/generations",'
+                b'"body":{"model":"image","prompt":"hi"}}\n'
+            ),
+            content_type="application/json",
+        )
+
+        resp = self.client.post(
+            self.url_files, {"file": batch_file, "purpose": "batch"}, headers=self.headers
+        )
+
+        self.assertEqual(resp.status_code, 400, resp.json())
+        self.assertIn(
+            "Unknown model 'image' for custom_id 'denied-2'", resp.json()["error"]["message"]
+        )
+        self.assertFalse(FileObjectModel.objects.exists())
 
 
 class TestCatchRouterExceptionsFiles(GatewayFilesTestCase):

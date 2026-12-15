@@ -193,7 +193,7 @@ flowchart TB
 
 ### Core Features
 - **Token Authentication** - Django-based API token authentication with OIDC support
-- **Model Access Control** - Hierarchical model exclusion lists (Org → Team → User)
+- **Model & MCP Access Control** - Admin-approved models and MCP servers with allow/deny rules per org, team, user or token
 - **Rate Limiting** - Multi-level limits (requests/min, input/output tokens per minute)
 - **Usage Tracking** - Comprehensive request logging and analytics
 - **File Processing** - Apache Tika integration for text extraction from documents

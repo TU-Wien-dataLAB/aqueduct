@@ -4,6 +4,8 @@ model_list:
     model: openai/gpt-4.1-nano
     api_key: "os.environ/OPENAI_API_KEY"
   model_info:
+    # Stable resource ID: access rules and approval in the admin are linked to it,
+    # so keep it unchanged when renaming the model. Required and unique.
     id: gpt-4.1-nano
     aliases: ["main", "coding"]
     # Optional metadata shown on the Models page. Replace with actual values.
@@ -23,6 +25,7 @@ model_list:
     model: openai/text-embedding-ada-002
     api_key: "os.environ/OPENAI_API_KEY"
   model_info:
+    id: text-embedding-ada-002
     mode: embedding
     aliases: ["embedding", "embed"]
     request_limit_multiplier: 2.0
@@ -39,6 +42,7 @@ model_list:
     model: openai/gpt-4o-mini-tts
     api_key: "os.environ/OPENAI_API_KEY"
   model_info:
+    id: gpt-4o-mini-tts
     mode: audio_speech
     aliases: ["tts", "voice"]
 - model_name: whisper-1

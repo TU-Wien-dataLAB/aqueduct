@@ -77,6 +77,10 @@ up() {
 
   echo "Migrating..."
   django python manage.py migrate --noinput --verbosity 0
+  # Approved, so the Models and MCP servers pages list them as they would in production.
+  django python manage.py sync_resources
+  echo "from management.models import Resource; Resource.objects.update(approved=True)" \
+    | django python manage.py shell --no-imports --verbosity 0
   local requests="${DEMO_REQUESTS:-1000000}"
   echo "Seeding up to $requests requests (about a minute for a million on a fresh database)..."
   # The benchmark signs in without Dex, so the Dex logins and login page go nowhere.

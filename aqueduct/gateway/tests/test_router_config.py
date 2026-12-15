@@ -76,8 +76,12 @@ class RouterConfigTests(SimpleTestCase):
         self.load(self.config)
         self.assertIsNone(get_model_rpm("public"))
 
-    def test_deployments_cannot_disagree_on_public_model_rpm(self):
-        self.config["model_list"][0]["model_info"]["rpm"] = 2
-        self.config["model_list"].append({"model_name": "public", "model_info": {"rpm": 3}})
-        with self.assertRaisesRegex(RuntimeError, "Conflicting model_info.rpm"):
-            self.load(self.config)
+    def test_each_public_model_is_configured_once_with_a_unique_id(self):
+        for extra, message in [
+            ({"model_name": "public", "model_info": {"id": "other"}}, "more than once"),
+            ({"model_name": "other", "model_info": {"id": "backend"}}, "Duplicate model_info.id"),
+            ({"model_name": "other", "model_info": {}}, "needs a non-empty string"),
+            ({"model_name": "other", "model_info": {"id": 123}}, "needs a non-empty string"),
+        ]:
+            with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, message):
+                self.load({"model_list": [*self.config["model_list"], extra]})

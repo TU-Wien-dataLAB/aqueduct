@@ -5,11 +5,14 @@ from functools import wraps
 from typing import Any
 
 import litellm
+from asgiref.sync import sync_to_async
 from django.core.handlers.asgi import ASGIRequest
 
-from gateway.config import get_files_api_client, get_router, resolve_model
+from gateway.config import get_files_api_client, get_model_resource_id, get_router, resolve_model
 from gateway.decorators.types import AsyncView, ViewResult
 from gateway.response_error import error_response
+from management.models import ResourceKind
+from management.resource_access import allowed_config_ids
 
 log = logging.getLogger("aqueduct")
 
@@ -59,7 +62,7 @@ def _lookup_relay_model_name(requested_model: str) -> str | None:
     return relay_model
 
 
-def rewrite_batch_file_models(content: bytes) -> bytes:
+def rewrite_batch_file_models(content: bytes, allowed_model_ids: set[str]) -> bytes:
     """
     Rewrite model names in a batch input JSONL file.
 
@@ -70,7 +73,8 @@ def rewrite_batch_file_models(content: bytes) -> bytes:
     This function:
     1. Ensures custom_id is a string type (required by OpenAI Batch API)
     2. Replaces the model name in each request body with the actual upstream model name
-    3. Rejects unknown models with a ValueError that includes custom_id
+    3. Rejects unknown models, and models outside ``allowed_model_ids``, with a ValueError
+       that includes custom_id
     """
     lines = content.decode("utf-8").splitlines()
     rewritten_lines = []
@@ -84,7 +88,10 @@ def rewrite_batch_file_models(content: bytes) -> bytes:
             if "model" in body:
                 original_model = body["model"]
                 relay_model = _lookup_relay_model_name(original_model)
-                if relay_model is None:
+                if (
+                    relay_model is None
+                    or get_model_resource_id(original_model) not in allowed_model_ids
+                ):
                     custom_id = request.get("custom_id", "<missing custom_id>")
                     raise ValueError(
                         f"Unknown model '{original_model}' for custom_id '{custom_id}'"
@@ -146,8 +153,11 @@ def process_batch_file(view_func: AsyncView) -> AsyncView:
 
         if purpose == "batch":
             kwargs["file_preview"] = extract_preview(content)
+            allowed_model_ids = await sync_to_async(allowed_config_ids)(
+                kwargs["token"], ResourceKind.MODEL
+            )
             try:
-                kwargs["file_content"] = rewrite_batch_file_models(content)
+                kwargs["file_content"] = rewrite_batch_file_models(content, allowed_model_ids)
             except ValueError as e:
                 return error_response(f"Batch file validation failed: {e!s}", status=400)
         else:

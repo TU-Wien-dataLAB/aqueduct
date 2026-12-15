@@ -23,6 +23,16 @@ has_children: true
 Production web replicas remain **1** until two-replica staging validation passes. Staging evidence
 and measurements are currently **pending / not run**; this is not an end-to-end HA or slowdown-fix claim.
 
+### Web pod termination
+
+When a web pod terminates (rolling update, node drain, scale-down), Kubernetes sends SIGTERM to
+the container and removes the pod from the Service endpoints at the same time. daphne stops
+listening immediately, while the ingress controller or gateway may still route to the pod for a
+moment; those requests fail with 503. `web.preStopSleepSeconds` (default `5`) delays SIGTERM so
+the endpoint removal propagates first. Raise it if your load balancer picks up endpoint changes
+slowly; `0` removes the hook. Requests still in flight when daphne stops, such as long streams,
+are interrupted either way.
+
 ## Access key expiration
 
 Set `MAX_ACCESS_KEY_EXPIRATION_DAYS` to a positive integer to limit the expiration

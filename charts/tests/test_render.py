@@ -34,6 +34,20 @@ class WebScalingTests(unittest.TestCase):
                 self.assertEqual(service["selector"], {"app": "test", "component": "web"})
                 self.assertNotIn("sessionAffinity", service)
 
+    def test_web_sleeps_before_sigterm_unless_disabled(self):
+        for values, expected in [
+            ({}, {"preStop": {"exec": {"command": ["sleep", "5"]}}}),
+            ({"web": {"preStopSleepSeconds": 15}}, {"preStop": {"exec": {"command": ["sleep", "15"]}}}),
+            ({"web": {"preStopSleepSeconds": 0}}, None),
+        ]:
+            with self.subTest(values=values):
+                pod = render(values)["Deployment", "test"]["spec"]["template"]["spec"]
+                self.assertEqual(pod["containers"][0].get("lifecycle"), expected)
+                # Only the web pods sit behind the Service.
+                for name in ("test-celery-worker", "test-celery-beat"):
+                    other = render(values)["Deployment", name]["spec"]["template"]["spec"]
+                    self.assertNotIn("lifecycle", other["containers"][0])
+
     def test_beat_is_a_non_overlapping_singleton_independent_of_web(self):
         resources = render({"web": {"replicas": 2}})
         beat = resources["Deployment", "test-celery-beat"]["spec"]

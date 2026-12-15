@@ -232,6 +232,26 @@ class ModelsPageTest(RoleWorld):
         self.assertEqual(selected(deep_link), "open-model")
         self.assertNotContains(deep_link, "org-denied")
 
+    def test_approvers_also_see_models_awaiting_approval(self):
+        self.admin.is_superuser = True
+        self.admin.save()
+        entries = [{"model_name": name} for name in ("open-model", "unapproved")]
+        with router_config({"model_list": entries}):
+            unapproved = Resource.objects.get(name="unapproved")
+            unapproved.approved = False
+            unapproved.save()
+            approver = self.page(self.admin, model="unapproved")
+            org_admin = self.page(self.org_admin, model="unapproved")
+
+        self.assertEqual(rows(approver), ["open-model", "unapproved"])
+        self.assertEqual(selected(approver), "unapproved")
+        self.assertContains(approver, "Awaiting approval", count=2)
+        self.assertContains(
+            approver, reverse("admin:management_modelresource_change", args=[unapproved.pk])
+        )
+        self.assertEqual(rows(org_admin), ["open-model"])
+        self.assertNotContains(org_admin, "Awaiting approval")
+
 
 class MCPServersPageTest(RoleWorld):
     def test_lists_only_servers_available_to_the_user(self):
@@ -252,3 +272,32 @@ class MCPServersPageTest(RoleWorld):
 
         self.assertEqual(list(response.context["mcp_servers"]), ["shown"])
         self.assertNotContains(response, "http://testserver/mcp-servers/hidden/mcp")
+
+    def test_approvers_also_see_servers_awaiting_approval(self):
+        self.admin.is_superuser = True
+        self.admin.save()
+        Resource.objects.create(
+            kind=ResourceKind.MCP_SERVER, config_id="shown", name="shown", approved=True
+        )
+        pending = Resource.objects.create(
+            kind=ResourceKind.MCP_SERVER, config_id="pending", name="pending"
+        )
+        Resource.objects.create(
+            kind=ResourceKind.MCP_SERVER, config_id="gone", name="gone", in_config=False
+        )
+        servers = {
+            name: {"id": name, "type": "streamable-http", "url": f"http://{name}/mcp"}
+            for name in ("shown", "pending")
+        }
+
+        with patch("gateway.config.get_mcp_config", return_value=servers):
+            approver = self.as_user(self.admin).get(reverse("mcp_servers"))
+            org_admin = self.as_user(self.org_admin).get(reverse("mcp_servers"))
+
+        self.assertEqual(list(approver.context["mcp_servers"]), ["shown", "pending"])
+        self.assertContains(approver, "Awaiting approval", count=1)
+        self.assertContains(
+            approver, reverse("admin:management_mcpserverresource_change", args=[pending.pk])
+        )
+        self.assertEqual(list(org_admin.context["mcp_servers"]), ["shown"])
+        self.assertNotContains(org_admin, "Awaiting approval")

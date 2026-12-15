@@ -18,10 +18,20 @@ from typing import Any
 
 from django.contrib.auth.models import AbstractBaseUser
 from django.db.models import Q
+from django.urls import reverse
 
 from gateway import config
 from gateway.config import MCPServerConfig
-from management.models import AccessEffect, AccessRule, Resource, ResourceKind, Token, UserProfile
+from management.models import (
+    AccessEffect,
+    AccessRule,
+    MCPServerResource,
+    ModelResource,
+    Resource,
+    ResourceKind,
+    Token,
+    UserProfile,
+)
 from management.models.resource import SUBJECT_LABEL_RELATIONS, RuleSubject, SubjectField
 
 Principal = Token | AbstractBaseUser
@@ -110,6 +120,20 @@ def available_mcp_servers(principal: Principal) -> dict[str, MCPServerConfig]:
     """
     allowed = allowed_config_ids(principal, ResourceKind.MCP_SERVER)
     return {name: s for name, s in config.get_mcp_config().items() if s["id"] in allowed}
+
+
+def awaiting_approval(user: AbstractBaseUser, kind: ResourceKind) -> dict[str, str]:
+    """Admin change URLs of the configured resources of one kind that await approval, by
+    stable ID. Empty unless the user is a superuser, who approves resources in the admin."""
+    if not user.is_superuser:  # type: ignore[attr-defined]
+        return {}
+    opts = (ModelResource if kind == ResourceKind.MODEL else MCPServerResource)._meta
+    return {
+        resource.config_id: reverse(
+            f"admin:{opts.app_label}_{opts.model_name}_change", args=[resource.pk]
+        )
+        for resource in Resource.objects.filter(kind=kind, approved=False, in_config=True)
+    }
 
 
 def _allowed(principal: Principal, kind: ResourceKind, config_id: str) -> bool:

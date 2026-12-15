@@ -43,6 +43,7 @@
                                 <td>
                                     <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                                         <a class="row-link min-w-0 max-w-full truncate font-mono font-semibold" title="{{ model.model_name }}" href="{% querystring model=model.model_name %}#model-detail"{% if model == selected %} aria-current="true"{% endif %}>{{ model.model_name }}</a>
+                                        {% if model.approval_url %}<span class="badge badge-outline badge-sm st-warn flex-none uppercase">{% translate "Awaiting approval" %}</span>{% endif %}
                                         {% if info.deprecation_date %}<span class="badge badge-outline badge-sm flex-none uppercase">{% translate "Deprecated" %}</span>{% endif %}
                                     </div>
                                     <p class="muted mt-0.5 truncate text-xs"{% if info.description %} title="{{ info.description }}"{% endif %}>{% include "management/_model_mode.html" with mode=model.mode %}{% if info.description %} · {{ info.description }}{% endif %}</p>
@@ -76,6 +77,13 @@
                     <a class="link-plain" href="{% url 'requests' %}?model={{ selected.model_name|urlencode }}">{% translate "Requests" %}</a>
                 </div>
             </div>
+
+            {% if selected.approval_url %}
+                <div class="flex items-start gap-2 rounded-field bg-base-100 px-3 py-2 text-sm">
+                    {% icon "warning" small=True extra_class="st-warn mt-0.5" %}
+                    <span>{% blocktranslate %}<span class="font-semibold">Awaiting approval.</span> Nobody can use this model until it is approved.{% endblocktranslate %} <a class="link-plain font-medium" href="{{ selected.approval_url }}">{% translate "Review in admin panel" %}</a></span>
+                </div>
+            {% endif %}
 
             {% if info.deprecation_date %}
                 <div class="flex items-start gap-2 rounded-field bg-base-100 px-3 py-2 text-sm">

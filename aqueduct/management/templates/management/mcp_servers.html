@@ -18,6 +18,7 @@
                 {% if server_config.icon_url %}<img src="{{ server_config.icon_url }}" alt="" class="h-10 w-10 flex-none object-contain">{% else %}<span class="flex h-10 w-10 flex-none items-center justify-center rounded-field bg-base-100">{% icon "mcp" %}</span>{% endif %}
                 <div class="flex min-w-0 flex-col gap-1">
                     <h2 class="text-lg font-semibold">{{ server_name|title }}</h2>
+                    {% if server_config.approval_url %}<p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm"><span class="badge badge-outline badge-sm st-warn uppercase">{% translate "Awaiting approval" %}</span><a class="link-plain font-medium" href="{{ server_config.approval_url }}">{% translate "Review in admin panel" %}</a></p>{% endif %}
                     {% if server_config.description %}<p class="muted line-clamp-3 text-sm">{{ server_config.description }}</p>{% endif %}
                     {% if server_config.tags %}<div class="flex flex-wrap gap-1">{% for tag in server_config.tags %}<span class="badge badge-sm bg-base-100">{{ tag }}</span>{% endfor %}</div>{% endif %}
                 </div>

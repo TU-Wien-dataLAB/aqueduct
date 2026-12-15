@@ -269,6 +269,10 @@ approval*, or *Missing from connection files*. A missing resource is unavailable
 but keeps its approval and rules; they apply again when a model or MCP server
 with the same ID returns.
 
+Admins also see resources awaiting approval on the website's **Models** and
+**MCP Servers** pages, marked *Awaiting approval* with a link to their record
+in the admin panel. Nobody else sees them there until they are approved.
+
 ### Allow and deny rules
 
 Each resource has one **Everyone (\*)** rule, `allow` by default, and any number

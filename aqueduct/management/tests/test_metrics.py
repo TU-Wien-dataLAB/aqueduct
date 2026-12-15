@@ -137,7 +137,8 @@ class MetricsEndpointTests(GatewayIntegrationTestCase):
         inflight = self.scrape_ok().samples("aqueduct_inflight_requests")
 
         self.assertEqual(inflight[("gpt-4.1-nano",)], 2)
-        self.assertEqual(inflight[("gpt-6-luna",)], 0)
+        # A configured model with no leases is reported as idle, not omitted.
+        self.assertEqual(inflight[("LiquidAI/d1-3B",)], 0)
         self.assertNotIn(("main",), inflight)
 
     def test_requests_last_minute_by_model_and_status(self):

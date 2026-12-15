@@ -128,16 +128,13 @@ async def _relay(
 async def mcp_server(
     request: ASGIRequest,
     name: str | None,
+    mcp_server_config: MCPServerConfig,
     json_rpc_message: JSONRPCMessage | None = None,
-    mcp_server_config: MCPServerConfig | None = None,
     *args: Any,
     **kwargs: Any,
 ) -> RawJsonResponse | StreamingHttpResponse | HttpResponse:
     if name is None:
         return error_response("Server name is required", status=400)
-    if mcp_server_config is None:
-        log.error("mcp_server view used without @check_mcp_server_availability decorator")
-        return error_response("Internal server error", status=500)
 
     method_header = request.headers.get(MCP_METHOD_HEADER)
     if not method_header:

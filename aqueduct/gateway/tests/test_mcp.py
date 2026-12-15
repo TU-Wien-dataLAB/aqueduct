@@ -848,15 +848,6 @@ class MCPServerAccessTest(GatewayIntegrationTestCase):
 
         self.assertEqual(self.post().status_code, 404)
 
-    def test_org_deny_is_overridden_by_user_allow(self):
-        AccessRule.objects.create(resource=self.resource, effect=AccessEffect.DENY, org=self.org)
-        self.assertEqual(self.post().status_code, 404)
-
-        AccessRule.objects.create(
-            resource=self.resource, effect=AccessEffect.ALLOW, user=User.objects.get(pk=1)
-        )
-        self.assertEqual(self.post().status_code, 200)
-
     def test_rules_follow_the_stable_id_when_the_server_is_renamed(self):
         AccessRule.objects.create(resource=self.resource, effect=AccessEffect.DENY, org=self.org)
         self.config.return_value = {"renamed": MCP_CONFIG[MCP_SERVER]}

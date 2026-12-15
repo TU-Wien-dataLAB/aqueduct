@@ -220,8 +220,7 @@ def get_model_resource_id(name: str) -> str | None:
         return None
     for model in get_router_config().get("model_list", []):
         if model.get("model_name") == public_name:
-            model_id = model.get("model_info", {}).get("id")
-            return str(model_id) if model_id is not None else None
+            return cast("str", model["model_info"]["id"])
     return None
 
 

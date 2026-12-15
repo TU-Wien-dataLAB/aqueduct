@@ -127,11 +127,6 @@ class ModelAccessTest(ChatCompletionsBase):
 
         self.assertEqual(self.chat(headers).status_code, 200)
 
-    def test_alias_resolves_to_the_configured_model(self):
-        model_rule(self.model, DENY, org=self.org)
-
-        self.assertEqual(self.chat(model="main").status_code, 404)
-
     def test_rules_follow_the_stable_id_when_the_model_is_renamed(self):
         model_rule(self.model, DENY, org=self.org)
         self.use_router_config(

@@ -334,8 +334,7 @@ class AccessRuleForm(forms.ModelForm):
         cleaned = super().clean()
         if subject_type := cleaned.get("subject_type"):
             if cleaned.get(subject_type) is None:
-                label = SUBJECT_TYPE_LABELS[subject_type].split(" (")[0].lower()
-                self.add_error(subject_type, f"Choose the {label} this rule applies to.")
+                self.add_error(subject_type, f"Choose the {subject_type} this rule applies to.")
             for field in SUBJECT_FIELDS:
                 if field != subject_type:
                     cleaned[field] = None

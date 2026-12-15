@@ -256,6 +256,7 @@ dependencies = [
     { name = "mozilla-django-oidc" },
     { name = "openai" },
     { name = "prometheus-client" },
+    { name = "pydantic" },
     { name = "whitenoise" },
 ]
 
@@ -300,6 +301,7 @@ requires-dist = [
     { name = "openai", specifier = "==3.26.0" },
     { name = "prometheus-client", specifier = ">=0.26.0" },
     { name = "psycopg", extras = ["binary", "pool"], marker = "extra == 'postgresql'", specifier = ">=3.3.4" },
+    { name = "pydantic", specifier = ">=2.12" },
     { name = "whitenoise", specifier = ">=6.9.0" },
 ]
 provides-extras = ["postgresql"]

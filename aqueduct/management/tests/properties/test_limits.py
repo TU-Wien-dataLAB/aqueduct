@@ -12,7 +12,7 @@
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase, tag
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from gateway.tests.properties.strategies import limiters, per_minute_limits
@@ -67,6 +67,8 @@ class LimitValidationProperties(SimpleTestCase):
         st.none() | st.integers(min_value=-5, max_value=2000),
         per_minute_limits.filter(lambda v: v is not None),
     )
+    # Found by Hypothesis: a daily multiplier below the hourly one was accepted.
+    @example(hourly=2, daily=1, per_minute=1)
     def test_accepted_multipliers_give_consistent_windows(self, hourly, daily, per_minute):
         org = Org(name="org", hourly_limit_multiplier=hourly, daily_limit_multiplier=daily)
         try:

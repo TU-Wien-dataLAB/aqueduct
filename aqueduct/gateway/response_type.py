@@ -174,10 +174,15 @@ class RawStreamingResponse(StreamingHttpResponse):
                     chunk_usage = get_token_usage(chunk)
                     if chunk_usage.input_tokens > 0 or chunk_usage.output_tokens > 0:
                         token_usage = chunk_usage
-                    chunk_str = chunk.model_dump_json(exclude_none=True, exclude_unset=True)
+                    chunk_str = chunk.model_dump_json(
+                        exclude_none=True, exclude_unset=True, ensure_ascii=True
+                    )
                 else:
-                    chunk_str = chunk.model_dump_json(exclude_none=True)
+                    chunk_str = chunk.model_dump_json(exclude_none=True, ensure_ascii=True)
 
+                # ensure_ascii: raw U+0085, U+2028 and U+2029 are valid in SSE, but clients
+                # that split lines with str.splitlines() or httpx's iter_lines() would cut
+                # the event in two. Escaped, the JSON means the same.
                 yield f"data: {chunk_str}\n\n".encode()
 
             if is_openai:

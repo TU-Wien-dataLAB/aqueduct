@@ -122,18 +122,19 @@ def available_mcp_servers(principal: Principal) -> dict[str, MCPServerConfig]:
     return {name: s for name, s in config.get_mcp_config().items() if s["id"] in allowed}
 
 
-def awaiting_approval(user: AbstractBaseUser, kind: ResourceKind) -> dict[str, str]:
-    """Admin change URLs of the configured resources of one kind that await approval, by
-    stable ID. Empty unless the user is a superuser, who approves resources in the admin."""
+def awaiting_approval(user: AbstractBaseUser, kind: ResourceKind) -> list[tuple[str, str]]:
+    """Name and admin change URL of each configured resource of one kind that awaits
+    approval. Empty unless the user is a superuser, who approves resources in the admin."""
     if not user.is_superuser:  # type: ignore[attr-defined]
-        return {}
+        return []
     opts = (ModelResource if kind == ResourceKind.MODEL else MCPServerResource)._meta
-    return {
-        resource.config_id: reverse(
-            f"admin:{opts.app_label}_{opts.model_name}_change", args=[resource.pk]
+    return [
+        (
+            resource.name,
+            reverse(f"admin:{opts.app_label}_{opts.model_name}_change", args=[resource.pk]),
         )
         for resource in Resource.objects.filter(kind=kind, approved=False, in_config=True)
-    }
+    ]
 
 
 def _allowed(principal: Principal, kind: ResourceKind, config_id: str) -> bool:

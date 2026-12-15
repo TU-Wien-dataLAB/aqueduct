@@ -232,25 +232,25 @@ class ModelsPageTest(RoleWorld):
         self.assertEqual(selected(deep_link), "open-model")
         self.assertNotContains(deep_link, "org-denied")
 
-    def test_approvers_also_see_models_awaiting_approval(self):
+    def test_superusers_are_told_which_models_await_approval(self):
         self.admin.is_superuser = True
         self.admin.save()
-        entries = [{"model_name": name} for name in ("open-model", "unapproved")]
+        entries = [{"model_name": name} for name in ("open-model", "new-a", "new-b")]
         with router_config({"model_list": entries}):
-            unapproved = Resource.objects.get(name="unapproved")
-            unapproved.approved = False
-            unapproved.save()
-            approver = self.page(self.admin, model="unapproved")
-            org_admin = self.page(self.org_admin, model="unapproved")
+            Resource.objects.filter(name__startswith="new-").update(approved=False)
+            approver = self.page(self.admin)
+            org_admin = self.page(self.org_admin)
 
-        self.assertEqual(rows(approver), ["open-model", "unapproved"])
-        self.assertEqual(selected(approver), "unapproved")
-        self.assertContains(approver, "Awaiting approval", count=2)
-        self.assertContains(
-            approver, reverse("admin:management_modelresource_change", args=[unapproved.pk])
-        )
+        # The list is the same as everyone's; the alert names what is waiting.
+        self.assertEqual(rows(approver), ["open-model"])
+        self.assertContains(approver, "2 models are waiting for approval")
+        for name in ("new-a", "new-b"):
+            pk = Resource.objects.get(name=name).pk
+            self.assertContains(
+                approver, reverse("admin:management_modelresource_change", args=[pk])
+            )
         self.assertEqual(rows(org_admin), ["open-model"])
-        self.assertNotContains(org_admin, "Awaiting approval")
+        self.assertNotContains(org_admin, "waiting for approval")
 
 
 class MCPServersPageTest(RoleWorld):
@@ -273,7 +273,7 @@ class MCPServersPageTest(RoleWorld):
         self.assertEqual(list(response.context["mcp_servers"]), ["shown"])
         self.assertNotContains(response, "http://testserver/mcp-servers/hidden/mcp")
 
-    def test_approvers_also_see_servers_awaiting_approval(self):
+    def test_superusers_are_told_which_servers_await_approval(self):
         self.admin.is_superuser = True
         self.admin.save()
         Resource.objects.create(
@@ -294,10 +294,11 @@ class MCPServersPageTest(RoleWorld):
             approver = self.as_user(self.admin).get(reverse("mcp_servers"))
             org_admin = self.as_user(self.org_admin).get(reverse("mcp_servers"))
 
-        self.assertEqual(list(approver.context["mcp_servers"]), ["shown", "pending"])
-        self.assertContains(approver, "Awaiting approval", count=1)
+        self.assertEqual(list(approver.context["mcp_servers"]), ["shown"])
+        self.assertContains(approver, "1 MCP server is waiting for approval")
         self.assertContains(
             approver, reverse("admin:management_mcpserverresource_change", args=[pending.pk])
         )
+        self.assertNotContains(approver, ">gone<")
         self.assertEqual(list(org_admin.context["mcp_servers"]), ["shown"])
-        self.assertNotContains(org_admin, "Awaiting approval")
+        self.assertNotContains(org_admin, "waiting for approval")

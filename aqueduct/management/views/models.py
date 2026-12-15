@@ -9,7 +9,7 @@ from django.views.generic import TemplateView
 
 from gateway.config import get_router_config
 from management.models import ResourceKind
-from management.resource_access import allowed_config_ids, awaiting_approval
+from management.resource_access import available_models, awaiting_approval
 
 CATEGORIES = {
     "chat": (_("Chat"), {"chat", "completion", "responses"}),
@@ -23,21 +23,16 @@ CATEGORIES = {
 
 class ModelListView(LoginRequiredMixin, TemplateView):
     """The models available to the user by type, searchable by name and alias, with one
-    model's details. Users who may approve models also see those awaiting approval."""
+    model's details. Superusers are also told which models await approval."""
 
     template_name = "management/model_list.html"
 
     def get_context_data(self, **kwargs: Any) -> dict[str, object]:
         context = super().get_context_data(**kwargs)
         config = get_router_config()
-        allowed = allowed_config_ids(self.request.user, ResourceKind.MODEL)
-        pending = awaiting_approval(self.request.user, ResourceKind.MODEL)
-        models: dict[str, dict[str, Any]] = {}
-        for model in deepcopy(config.get("model_list", [])):
-            config_id = model["model_info"]["id"]
-            if config_id in allowed or config_id in pending:
-                model["approval_url"] = pending.get(config_id)
-                models[model["model_name"]] = model
+        models: dict[str, dict[str, Any]] = {
+            model["model_name"]: model for model in deepcopy(available_models(self.request.user))
+        }
         for model in models.values():
             litellm_params: dict[str, Any] = model.get("litellm_params") or {}
             if not litellm_params.get("api_key", "").startswith("os.environ/"):
@@ -85,6 +80,7 @@ class ModelListView(LoginRequiredMixin, TemplateView):
                 next(iter(listed or models.values()), None),
             ),
             default_parallel=config.get("default_max_parallel_requests"),
+            awaiting_approval=awaiting_approval(self.request.user, ResourceKind.MODEL),
             site_host=f"{self.request.scheme}://{self.request.get_host()}",
         )
         return context

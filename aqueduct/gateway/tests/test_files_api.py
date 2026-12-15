@@ -22,6 +22,7 @@ from management.models import (
     ServiceAccount,
     Team,
     Token,
+    VectorStore,
 )
 from management.models import FileObject as FileObjectModel
 from mock_api.mock_configs import MockConfig
@@ -30,6 +31,10 @@ User = get_user_model()
 
 
 class TestFilesAPI(GatewayFilesTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.token = Token.objects.get(key_hash=Token._hash_key(cls.AQUEDUCT_ACCESS_TOKEN))
+
     def test_file_lifecycle(self):
         """Test uploading, listing, retrieving, downloading, and deleting a file."""
         content = (
@@ -414,6 +419,113 @@ class TestFilesAPI(GatewayFilesTestCase):
         error_message = resp.json()["error"]["message"]
         self.assertIn("bad-2", error_message)
         self.assertIn("not-configured-model", error_message)
+
+    def _upload_batch_lines(self, *bodies: dict, url: str = "/v1/chat/completions"):
+        """Upload a batch file with one line per body, custom_ids "line-0", "line-1", ..."""
+        content = "".join(
+            json.dumps({"custom_id": f"line-{i}", "method": "POST", "url": url, "body": body})
+            + "\n"
+            for i, body in enumerate(bodies)
+        )
+        f = SimpleUploadedFile("batch.jsonl", content.encode(), content_type="application/jsonl")
+        return self.client.post(
+            self.url_files, {"file": f, "purpose": "batch"}, headers=self.headers
+        )
+
+    def _chat_body_with_file(self, file_id: str) -> dict:
+        content = [{"type": "file", "file": {"file_id": file_id}}, {"type": "text", "text": "hi"}]
+        return {"model": self.model, "messages": [{"role": "user", "content": content}]}
+
+    def _responses_body(self, file_id: str, vector_store_id: str) -> dict:
+        return {
+            "model": self.model,
+            "input": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_file", "file_id": file_id},
+                        {"type": "input_text", "text": "hi"},
+                    ],
+                }
+            ],
+            "tools": [{"type": "file_search", "vector_store_ids": [vector_store_id]}],
+        }
+
+    def _create_resources(self, token: Token, suffix: str) -> tuple[str, str]:
+        """Create a file and a vector store owned by `token`, return their IDs."""
+        file_obj = FileObjectModel.objects.create(
+            id=f"file-{suffix}", token=token, bytes=1, created_at=42, purpose="user_data"
+        )
+        vs = VectorStore.objects.create(id=f"vs-{suffix}", token=token, name="Store", created_at=42)
+        return file_obj.id, vs.id
+
+    def _foreign_token(self) -> Token:
+        _, other_user_id = self.create_new_user()
+        return Token.objects.get(user_id=other_user_id)
+
+    def test_batch_file_with_foreign_file_id_returns_400_with_custom_id(self):
+        foreign_file_id, _ = self._create_resources(self._foreign_token(), "foreign")
+
+        for url, body in [
+            ("/v1/chat/completions", self._chat_body_with_file(foreign_file_id)),
+            (
+                "/v1/responses",
+                {
+                    "model": self.model,
+                    "input": [
+                        {
+                            "role": "user",
+                            "content": [{"type": "input_file", "file_id": foreign_file_id}],
+                        }
+                    ],
+                },
+            ),
+        ]:
+            with self.subTest(url=url):
+                resp = self._upload_batch_lines(body, url=url)
+
+                self.assertEqual(resp.status_code, 400, resp.json())
+                error_message = resp.json()["error"]["message"]
+                self.assertIn("line-0", error_message)
+                self.assertIn(f"File '{foreign_file_id}' not found", error_message)
+        self.assertEqual(FileObjectModel.objects.count(), 1)  # only the foreign file
+
+    def test_batch_file_with_foreign_vector_store_id_returns_400_with_custom_id(self):
+        own_file_id, _ = self._create_resources(self.token, "own")
+        _, foreign_vs_id = self._create_resources(self._foreign_token(), "foreign")
+
+        resp = self._upload_batch_lines(
+            self._responses_body(own_file_id, foreign_vs_id), url="/v1/responses"
+        )
+
+        self.assertEqual(resp.status_code, 400, resp.json())
+        error_message = resp.json()["error"]["message"]
+        self.assertIn("line-0", error_message)
+        self.assertIn(f"Vector store '{foreign_vs_id}' not found", error_message)
+
+    def test_batch_file_with_unvalidatable_reference_returns_400_with_custom_id(self):
+        for field in ("previous_response_id", "conversation"):
+            with self.subTest(field=field):
+                resp = self._upload_batch_lines(
+                    {"model": self.model, "input": "hi", field: "resp_or_conv_123"},
+                    url="/v1/responses",
+                )
+
+                self.assertEqual(resp.status_code, 400, resp.json())
+                error_message = resp.json()["error"]["message"]
+                self.assertIn("line-0", error_message)
+                self.assertIn(field, error_message)
+
+    def test_batch_file_with_own_resources_is_accepted(self):
+        own_file_id, own_vs_id = self._create_resources(self.token, "own")
+
+        chat_resp = self._upload_batch_lines(self._chat_body_with_file(own_file_id))
+        responses_resp = self._upload_batch_lines(
+            self._responses_body(own_file_id, own_vs_id), url="/v1/responses"
+        )
+
+        self.assertEqual(chat_resp.status_code, 200, chat_resp.json())
+        self.assertEqual(responses_resp.status_code, 200, responses_resp.json())
 
     def test_batch_file_with_denied_model_is_rejected_like_an_unknown_model(self):
         resource = Resource.objects.get(kind=ResourceKind.MODEL, name="dall-e-2")

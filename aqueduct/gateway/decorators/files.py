@@ -11,7 +11,7 @@ from django.core.handlers.asgi import ASGIRequest
 from gateway.config import get_files_api_client, get_model_resource_id, get_router, resolve_model
 from gateway.decorators.types import AsyncView, ViewResult
 from gateway.response_error import error_response
-from management.models import ResourceKind
+from management.models import FileObject, ResourceKind, Token, VectorStore
 from management.resource_access import allowed_config_ids
 
 log = logging.getLogger("aqueduct")
@@ -62,7 +62,58 @@ def _lookup_relay_model_name(requested_model: str) -> str | None:
     return relay_model
 
 
-def rewrite_batch_file_models(content: bytes, allowed_model_ids: set[str]) -> bytes:
+UNSUPPORTED_BATCH_FIELDS = ("previous_response_id", "conversation")
+"""Request fields referencing upstream objects whose ownership Aqueduct cannot check."""
+
+
+def _collect_ids(value: Any, ids: dict[str, set[str]]) -> None:
+    """Add the string values of the keys in `ids`, found at any depth in `value`, to `ids`."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in ids:
+                items = item if isinstance(item, list) else [item]
+                ids[key].update(i for i in items if isinstance(i, str))
+            _collect_ids(item, ids)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_ids(item, ids)
+
+
+def _not_owned(
+    model: type[FileObject] | type[VectorStore], ids: set[str], token: Token
+) -> list[str]:
+    """Return the IDs not owned by the token's user (or service account team), sorted."""
+    if not ids:
+        return []
+    if token.service_account:
+        qs = model.objects.filter(
+            id__in=ids, token__service_account__team=token.service_account.team
+        )
+    else:
+        qs = model.objects.filter(id__in=ids, token__user=token.user)
+    return sorted(ids - set(qs.values_list("id", flat=True)))
+
+
+def _validate_batch_references(body: dict[str, Any], token: Token) -> str | None:
+    """Check that a batch request only references files and vector stores the token owns.
+
+    Returns an error message, or None if the request is valid.
+    """
+    for field in UNSUPPORTED_BATCH_FIELDS:
+        if body.get(field) is not None:
+            return f"Field '{field}' is not supported in batch requests"
+    # "file_id": file content parts (chat completions), input_file/input_image (responses)
+    # "file_ids": code interpreter containers; "vector_store_ids": file_search tools
+    ids: dict[str, set[str]] = {"file_id": set(), "file_ids": set(), "vector_store_ids": set()}
+    _collect_ids(body, ids)
+    if missing := _not_owned(FileObject, ids["file_id"] | ids["file_ids"], token):
+        return f"File '{missing[0]}' not found"
+    if missing := _not_owned(VectorStore, ids["vector_store_ids"], token):
+        return f"Vector store '{missing[0]}' not found"
+    return None
+
+
+def rewrite_batch_file_models(content: bytes, allowed_model_ids: set[str], token: Token) -> bytes:
     """
     Rewrite model names in a batch input JSONL file.
 
@@ -73,8 +124,11 @@ def rewrite_batch_file_models(content: bytes, allowed_model_ids: set[str]) -> by
     This function:
     1. Ensures custom_id is a string type (required by OpenAI Batch API)
     2. Replaces the model name in each request body with the actual upstream model name
-    3. Rejects unknown models, and models outside ``allowed_model_ids``, with a ValueError
-       that includes custom_id
+    3. Rejects unknown models, models outside ``allowed_model_ids``, and references to
+       files or vector stores the token does not own, with a ValueError that includes
+       custom_id
+
+    Runs DB queries, so call it from a sync context.
     """
     lines = content.decode("utf-8").splitlines()
     rewritten_lines = []
@@ -85,6 +139,9 @@ def rewrite_batch_file_models(content: bytes, allowed_model_ids: set[str]) -> by
         try:
             request = json.loads(line)
             body = request.get("body", {})
+            custom_id = request.get("custom_id", "<missing custom_id>")
+            if error := _validate_batch_references(body, token):
+                raise ValueError(f"{error} for custom_id '{custom_id}'")
             if "model" in body:
                 original_model = body["model"]
                 relay_model = _lookup_relay_model_name(original_model)
@@ -92,7 +149,6 @@ def rewrite_batch_file_models(content: bytes, allowed_model_ids: set[str]) -> by
                     relay_model is None
                     or get_model_resource_id(original_model) not in allowed_model_ids
                 ):
-                    custom_id = request.get("custom_id", "<missing custom_id>")
                     raise ValueError(
                         f"Unknown model '{original_model}' for custom_id '{custom_id}'"
                     )
@@ -124,7 +180,8 @@ def process_batch_file(view_func: AsyncView) -> AsyncView:
     This decorator (applied after @parse_body):
     1. Reads the file content ONCE from the uploaded file
     2. Extracts a preview (first 10 lines) of the original content
-    3. For batch files: rewrites model names using router config
+    3. For batch files: validates each line for the uploading token (see
+       rewrite_batch_file_models) and rewrites model names using router config
     4. Passes processed data to the view via kwargs:
        - file_content: bytes - the raw file content (or rewritten for batch)
        - file_preview: str | None - first 10 lines for batch files
@@ -157,7 +214,9 @@ def process_batch_file(view_func: AsyncView) -> AsyncView:
                 kwargs["token"], ResourceKind.MODEL
             )
             try:
-                kwargs["file_content"] = rewrite_batch_file_models(content, allowed_model_ids)
+                kwargs["file_content"] = await sync_to_async(rewrite_batch_file_models)(
+                    content, allowed_model_ids, kwargs["token"]
+                )
             except ValueError as e:
                 return error_response(f"Batch file validation failed: {e!s}", status=400)
         else:

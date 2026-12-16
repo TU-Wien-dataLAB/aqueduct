@@ -22,7 +22,8 @@ async def _read_streaming_response_lines(response) -> list[str]:
     streamed_lines = []
     async for chunk in response.streaming_content:
         chunk_text = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
-        for line_text in chunk_text.strip().splitlines():
+        # SSE lines end with \n only; splitlines() would also split on U+2028 etc.
+        for line_text in chunk_text.strip().split("\n"):
             stripped_line = line_text.strip()
             if stripped_line.startswith("data: "):
                 data = stripped_line.removeprefix("data: ")

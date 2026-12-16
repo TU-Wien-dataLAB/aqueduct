@@ -53,7 +53,9 @@ For example, you could use vLLM to run a model locally.
         - **Username:** `you@example.com`
         - **Password:** `1234`
 
-You can now access the admin UI and start exploring the gateway features.
+You can now access the admin UI and start exploring the gateway features. The example
+models and MCP servers start unapproved: approve them in the admin under **Models** and
+**MCP servers** before using them (see [Model and MCP Server Access](user-guide/admin.md#model-and-mcp-server-access)).
 
 > **NOTE:**
 > This starts Django in debug mode and is not suitable for production deployments. Change the
@@ -85,7 +87,16 @@ If you prefer to run Aqueduct directly on your machine (for development), you ca
    uv sync
    ```
 
-4. **Run the Django development server**
+4. **Prepare the database**
+   ```bash
+   uv run aqueduct/manage.py migrate
+   uv run aqueduct/manage.py sync_resources
+   ```
+   `sync_resources` reads the router and MCP configs (`LITELLM_ROUTER_CONFIG_FILE_PATH`,
+   `MCP_CONFIG_FILE_PATH`) and records their models and MCP servers as unapproved. Rerun it
+   after changing either file, and approve new resources in the admin.
+
+5. **Run the Django development server**
    ```bash
    uv run aqueduct/manage.py runserver
    ```

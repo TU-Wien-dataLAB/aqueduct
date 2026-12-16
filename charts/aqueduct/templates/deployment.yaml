@@ -40,6 +40,12 @@ spec:
           ports:
             - name: http
               containerPort: 8000
+          {{- if gt (int .Values.web.preStopSleepSeconds) 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ .Values.web.preStopSleepSeconds | quote }}]
+          {{- end }}
           {{- with .Values.web.startupProbe }}
           startupProbe:
             {{- toYaml . | nindent 12 }}

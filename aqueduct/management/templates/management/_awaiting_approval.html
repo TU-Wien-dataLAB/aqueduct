@@ -1,0 +1,14 @@
+{% load i18n ui %}{% comment %}
+Shown to superusers above the Models and MCP Servers lists: the configured resources nobody
+can use until they are approved. Takes `pending` (name, admin URL pairs), `heading` and
+`review_url`, the admin list of those resources.
+{% endcomment %}
+<div class="alert alert-warning items-start" role="status">
+    {% icon "warning" %}
+    <div class="flex min-w-0 flex-col gap-2">
+        <p><span class="font-semibold">{{ heading }}.</span> {% translate "Nobody can use them until they are approved." %} <a class="link font-medium" href="{{ review_url }}?approved__exact=0&amp;in_config__exact=1">{% translate "Review in admin panel" %}</a></p>
+        <ul class="list-disc pl-5 text-sm">
+            {% for name, url in pending %}<li><a class="link font-mono" href="{{ url }}">{{ name }}</a></li>{% endfor %}
+        </ul>
+    </div>
+</div>

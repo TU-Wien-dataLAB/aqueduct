@@ -65,6 +65,9 @@ topologySpreadConstraints:
     - name: router-config
       mountPath: /etc/aqueduct/router_config.yaml
       subPath: router_config.yaml
+    - name: mcp-config
+      mountPath: /etc/aqueduct/mcp.json
+      subPath: mcp.json
     - name: migration-init
       mountPath: /etc/aqueduct/migrate.py
       subPath: migrate.py

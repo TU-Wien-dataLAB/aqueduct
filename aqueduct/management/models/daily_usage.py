@@ -9,11 +9,6 @@ from management.models.team import Team
 from management.models.token import Token
 
 
-class TokenKind(models.TextChoices):
-    PERSONAL = "personal", "Personal"
-    SERVICE_ACCOUNT = "service_account", "Service account"
-
-
 class DailyUsage(models.Model):
     """The requests of one key and model on one UTC day, rolled up from `Request` rows (see
     `management.usage_rollup`), which outlives them. The owner's labels are copied at rollup
@@ -74,7 +69,7 @@ class DailyUsage(models.Model):
     )
 
     token_name = models.CharField(max_length=255, blank=True, default="")
-    token_kind = models.CharField(max_length=16, choices=TokenKind.choices)
+    token_kind = models.CharField(max_length=16, choices=Token.Kind.choices)
     user_email = models.CharField(max_length=254, blank=True, default="")
     team_name = models.CharField(max_length=255, blank=True, default="")
     org_name = models.CharField(max_length=255, blank=True, default="")
@@ -96,7 +91,10 @@ class DailyUsage(models.Model):
 
 
 class RolledUpDay(models.Model):
-    """A UTC day whose requests are rolled up into `DailyUsage`; it is never rolled up again."""
+    """A UTC day whose requests are rolled up into `DailyUsage`; it is never rolled up again.
+
+    `DailyUsage` rows cannot mark the day themselves: a day without requests has none, and
+    USAGE_AGGREGATE_RETENTION_DAYS deletes them while the day stays rolled up."""
 
     day = models.DateField(unique=True)
     rolled_up_at = models.DateTimeField(default=timezone.now)

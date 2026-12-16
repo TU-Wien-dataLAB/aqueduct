@@ -1,14 +1,15 @@
 """Property tests: rolling requests up into the daily usage, and deleting old requests.
 
-1. A rollup marks exactly the days that ended at least GRACE before it ran, from the day of
-   the oldest request on, and returns the ones it marked.
-2. A day it rolled up has one row per key and model with requests on that day, cut at UTC
-   midnight in any time zone, with the figures of those requests. A request without a status
-   counts only in `requests`; the four status counts add up to the requests with a status.
-3. A marked day is never rolled up again: a second run changes nothing, and neither does a
-   later one after requests were added or deleted.
-4. The retention deletes exactly the requests older than REQUEST_RETENTION_DAYS whose UTC
-   day is marked as rolled up, in any time zone.
+1. A rollup run rolls up every UTC day that ended at least 2 hours (GRACE) ago, starting at
+   the day of the oldest request, and returns those days.
+2. A rolled-up day has one row per key and model with requests that day. The row holds the
+   sums over those requests; the day is cut at UTC midnight, whatever time zone Django runs
+   in. A request without a status code counts as a request, but in none of the four status
+   counts.
+3. A day is rolled up only once: running again changes nothing, even if requests of that
+   day were added or deleted in between.
+4. Deleting old requests removes exactly those that are older than REQUEST_RETENTION_DAYS
+   and whose UTC day is rolled up.
 """
 
 from datetime import timedelta

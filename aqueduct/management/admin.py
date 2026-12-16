@@ -744,6 +744,7 @@ class TokenAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
     access_rule_inlines = subject_rule_inlines("token")
     list_display: ClassVar[tuple] = (
         "name",
+        "kind",
         "expires_at",
         "user_link",
         "sa_link",
@@ -757,7 +758,7 @@ class TokenAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
         "user__profile__org",
         "service_account__team__org",
     ]
-    list_filter: ClassVar[list] = ["service_account__team__name"]
+    list_filter: ClassVar[list] = ["kind", "service_account__team__name"]
     search_fields: ClassVar[tuple] = ("name", "user__email", "service_account__name")
     form = TokenAdminForm
     change_form_template = "admin/management/token/change_form.html"

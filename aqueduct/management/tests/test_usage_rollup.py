@@ -17,7 +17,7 @@ from django.utils import timezone
 from aqueduct.celery import delete_old_requests, roll_up_daily_usage
 from management import usage_rollup
 from management.checks import check_request_retention
-from management.models import DailyUsage, Request, RolledUpDay, TokenKind
+from management.models import DailyUsage, Request, RolledUpDay, Token
 from management.tests.helpers import RoleWorld
 from management.usage_rollup import delete_old_daily_usage, roll_up_usage
 
@@ -48,7 +48,7 @@ class RollupOwnershipTests(RoleWorld):
             (row.token, row.user, row.team, row.org), (self.solo_key, self.solo, None, self.org)
         )
         self.assertEqual(row.token_name, "solo-laptop")
-        self.assertEqual(row.token_kind, TokenKind.PERSONAL)
+        self.assertEqual(row.token_kind, Token.Kind.USER)
         self.assertEqual(row.user_email, "solo@example.com")
         self.assertEqual(row.team_name, "")
         self.assertEqual(row.org_name, "lab-org")
@@ -67,7 +67,7 @@ class RollupOwnershipTests(RoleWorld):
             (self.pipeline_key, self.team_admin, self.team, self.org),
         )
         self.assertEqual(row.token_name, "pipeline")
-        self.assertEqual(row.token_kind, TokenKind.SERVICE_ACCOUNT)
+        self.assertEqual(row.token_kind, Token.Kind.WORKSPACE)
         self.assertEqual(row.user_email, "team-admin@example.com")
         self.assertEqual(row.team_name, "NLP Lab")
         self.assertEqual(row.org_name, "lab-org")
@@ -103,22 +103,12 @@ class RollupOwnershipTests(RoleWorld):
                     None,
                     None,
                     "pipeline",
-                    "service_account",
+                    "workspace",
                     "team-admin@example.com",
                     "NLP Lab",
                     "lab-org",
                 ),
-                (
-                    None,
-                    None,
-                    None,
-                    None,
-                    "solo-laptop",
-                    "personal",
-                    "solo@example.com",
-                    "",
-                    "lab-org",
-                ),
+                (None, None, None, None, "solo-laptop", "user", "solo@example.com", "", "lab-org"),
             ],
         )
 

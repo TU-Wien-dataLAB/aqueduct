@@ -1,17 +1,15 @@
-"""Property tests: the times that the usage rollup and reports cut usage at, and the export's
-text cells.
+"""Property tests: where usage is cut into days, chart buckets and calendar ranges, and the
+export's text cells.
 
-1. `utc_midnight` is the UTC midnight at or less than a day before a moment.
-2. The last finished day at `now` is the one day whose end is at least GRACE, and less than
-   GRACE and a day, before `now`.
-3. The time buckets of a range are whole UTC minutes, hours, days or months, follow each
-   other without a gap, and the first holds the start, the last the last moment before the
-   end of the range.
-4. Calendar time frames start at the first UTC midnight of a month or year. "This" one ends
-   now; the "last" one ends where "this" one starts and is one whole month or year, also
-   across years and in leap years.
-5. No text cell of the export starts with a character that makes a spreadsheet read it as a
-   formula, and text without one stays as it is.
+1. `utc_midnight` gives 00:00 UTC of a moment's UTC day.
+2. The last finished day is the newest UTC day that ended at least 2 hours (GRACE) ago.
+3. A chart's time buckets start on whole UTC minutes, hours, days or months, follow each
+   other without a gap, and cover the range from its start to its end.
+4. "This month" and "this year" run from their first UTC midnight to now. "Last month" and
+   "last year" are the whole month or year before that, also across a new year and in leap
+   years.
+5. An exported text cell never starts with a character that a spreadsheet reads as a
+   formula, such as `=`; any other text is exported unchanged.
 """
 
 import calendar

@@ -41,7 +41,7 @@ class Migration(migrations.Migration):
                 ('response_time_ms_count', models.PositiveIntegerField(default=0, help_text='Number of requests with a recorded response time')),
                 ('last_request_at', models.DateTimeField(help_text='Timestamp of the latest request')),
                 ('token_name', models.CharField(blank=True, default='', max_length=255)),
-                ('token_kind', models.CharField(choices=[('personal', 'Personal'), ('service_account', 'Service account')], max_length=16)),
+                ('token_kind', models.CharField(choices=[('user', 'User'), ('workspace', 'Workspace'), ('service', 'Service')], max_length=16)),
                 ('user_email', models.CharField(blank=True, default='', max_length=254)),
                 ('team_name', models.CharField(blank=True, default='', max_length=255)),
                 ('org_name', models.CharField(blank=True, default='', max_length=255)),

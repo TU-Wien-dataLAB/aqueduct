@@ -15,7 +15,7 @@ from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet, Sum
 from django.db.models.expressions import Combinable
 from django.db.models.functions import Coalesce, TruncDay, TruncHour, TruncMinute, TruncMonth
 
-from management.models import DailyUsage, Org, Request, RolledUpDay, Token, TokenKind
+from management.models import DailyUsage, Org, Request, RolledUpDay, Token
 from management.models.request import STATUSES
 from management.models.user_profile import UserProfile
 from management.usage_rollup import day_start
@@ -158,7 +158,7 @@ class Scope:
             Q(token__user=user, token__service_account__isnull=True)
             | Q(token__service_account__team__in=teams)
             | (Q(user_id=user.email) & Q(token__user__profile__org=profile.org)),
-            Q(user=user, token_kind=TokenKind.PERSONAL) | Q(team__in=teams),
+            Q(user=user, token_kind=Token.Kind.USER) | Q(team__in=teams),
         )
 
     @classmethod
@@ -308,6 +308,7 @@ def key_labels(items: Any) -> dict[Any, dict[str, Any]]:
         key["token_id"]: key
         for key in Token.objects.filter(pk__in=ids).values(
             "name",
+            "kind",
             token_id=F("id"),
             owner_id=F("user_id"),
             user_email=F("user__email"),
@@ -316,12 +317,9 @@ def key_labels(items: Any) -> dict[Any, dict[str, Any]]:
             org_name=Coalesce("service_account__team__org__name", "user__profile__org__name"),
         )
     }
-    for key in labels.values():
-        account = key["service_account_name"] is not None
-        key["kind"] = TokenKind.SERVICE_ACCOUNT if account else TokenKind.PERSONAL
     for item in items:
         if isinstance(item, DeletedKey):
-            account = item.kind == TokenKind.SERVICE_ACCOUNT
+            account = item.kind == Token.Kind.WORKSPACE
             labels[item] = {
                 "name": item.name,
                 "kind": item.kind,

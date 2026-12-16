@@ -8,7 +8,7 @@ from django.db import transaction
 from django.db.models import Count, Max, Min, Sum
 from django.utils import timezone
 
-from management.models import DailyUsage, Org, Request, RolledUpDay, Team, Token, TokenKind
+from management.models import DailyUsage, Org, Request, RolledUpDay, Team, Token
 from management.models.request import STATUSES
 
 logger = logging.getLogger("aqueduct")
@@ -112,17 +112,17 @@ def ownership(token: Token) -> dict[str, object]:
     team: Team | None
     org: Org | None
     if account is not None:
-        team, org, kind = account.team, account.team.org, TokenKind.SERVICE_ACCOUNT
+        team, org = account.team, account.team.org
     else:
         profile = getattr(user, "profile", None)
-        team, org, kind = None, profile.org if profile else None, TokenKind.PERSONAL
+        team, org = None, profile.org if profile else None
     return {
         "token": token,
         "user": user,
         "team": team,
         "org": org,
         "token_name": token.name,
-        "token_kind": kind,
+        "token_kind": token.kind,
         "user_email": user.email,
         "team_name": team.name if team else "",
         "org_name": org.name if org else "",

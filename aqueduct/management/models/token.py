@@ -2,7 +2,7 @@ import hashlib
 import secrets
 import typing
 from datetime import datetime, timedelta
-from typing import Any, Optional
+from typing import Any, ClassVar, Optional
 
 from django.conf import settings
 from django.db import models
@@ -23,7 +23,22 @@ class Token(LimitMixin, models.Model):
     and optionally a Service Account.
     """
 
+    class Kind(models.TextChoices):
+        """What a key belongs to: a user, a workspace (today: a team's service account) or a
+        service. Nothing creates service keys yet."""
+
+        USER = "user", "User"
+        WORKSPACE = "workspace", "Workspace"
+        SERVICE = "service", "Service"
+
     name = models.CharField(verbose_name="Token name", max_length=255, null=False)
+    kind = models.CharField(
+        max_length=16,
+        choices=Kind.choices,
+        default=Kind.USER,
+        editable=False,
+        help_text="Set on save: workspace for a service account's key.",
+    )
     # Link to the standard Django User model
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -49,6 +64,15 @@ class Token(LimitMixin, models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(null=True, blank=True)  # Optional expiry
 
+    class Meta:
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.CheckConstraint(
+                condition=models.Q(kind="workspace", service_account__isnull=False)
+                | (~models.Q(kind="workspace") & models.Q(service_account__isnull=True)),
+                name="token_kind_matches_service_account",
+            )
+        ]
+
     def __str__(self) -> str:
         if self.service_account:
             return f"'{self.name}' ({self.service_account.name})"
@@ -56,7 +80,7 @@ class Token(LimitMixin, models.Model):
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """
-        Ensures key_hash and key_preview are set before the first save.
+        Ensures key_hash and key_preview are set before the first save, and sets the kind.
         """
         if not self.pk and (not self.key_hash or not self.key_preview):
             # This check ensures _set_new_key() was called before the first save.
@@ -64,7 +88,13 @@ class Token(LimitMixin, models.Model):
                 "Token cannot be saved without key_hash and key_preview. "
                 "Call _set_new_key() before saving."
             )
+        if self.service_account_id is not None:
+            self.kind = self.Kind.WORKSPACE
+        elif self.kind == self.Kind.WORKSPACE:
+            self.kind = self.Kind.USER
         update_fields = kwargs.get("update_fields")
+        if update_fields is not None and "service_account" in update_fields:
+            kwargs["update_fields"] = update_fields = {*update_fields, "kind"}
         if update_fields is None or "expires_at" in update_fields:
             deadline = self.max_expiration()
             if deadline is not None and (self.expires_at is None or self.expires_at > deadline):

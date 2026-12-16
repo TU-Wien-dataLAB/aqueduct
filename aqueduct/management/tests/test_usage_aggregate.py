@@ -11,7 +11,7 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from management.models import DailyUsage, Org, Request, RolledUpDay, ServiceAccount, TokenKind
+from management.models import DailyUsage, Org, Request, RolledUpDay, ServiceAccount, Token
 from management.tests.helpers import RoleWorld, make_token, make_user
 from management.usage_data import Period, Scope, usage_rows
 from management.usage_rollup import day_start, roll_up_day, roll_up_usage
@@ -186,7 +186,7 @@ class AggregateScopeTests(AggregateWorld):
             input_tokens=10_000,
             last_request_at=at(ago(9)),
             token_name="orphan",
-            token_kind=TokenKind.PERSONAL,
+            token_kind=Token.Kind.USER,
         )
 
     def test_each_role_sees_its_rows_of_the_aggregate(self):
@@ -442,17 +442,17 @@ class UsageExportTests(AggregateWorld):
             [tuple(row.values()) for row in rows],
             [
                 (
-                    "lab-org", "", "member@example.com", "member-laptop", "personal",
+                    "lab-org", "", "member@example.com", "member-laptop", "user",
                     "gpt-4.1-nano", "1", "1", "0", "0", "0", "0", "3", "0", "2", "",
                 ),
                 (
                     "lab-org", "NLP Lab", "team-admin@example.com", "pipeline",
-                    "service_account", "gpt-4.1-nano", "3", "1", "1", "0", "1", "7", "0", "0",
+                    "workspace", "gpt-4.1-nano", "3", "1", "1", "0", "1", "7", "0", "0",
                     "0", "250",
                 ),
                 (
                     "lab-org", "NLP Lab", "team-admin@example.com", "pipeline",
-                    "service_account", "whisper-1", "1", "0", "0", "1", "0", "0", "0", "0", "0",
+                    "workspace", "whisper-1", "1", "0", "0", "1", "0", "0", "0", "0", "0",
                     "",
                 ),
             ],
@@ -489,7 +489,7 @@ class UsageExportTests(AggregateWorld):
         (row,) = self.export(self.org_admin, span="1m")[1]
         self.assertEqual(
             (row["org"], row["user"], row["key"], row["key_kind"], row["input_tokens"]),
-            ("lab-org", "solo@example.com", "old-laptop", "personal", "5"),
+            ("lab-org", "solo@example.com", "old-laptop", "user", "5"),
         )
 
     def test_minute_ranges_and_their_filename(self):

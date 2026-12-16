@@ -1,17 +1,17 @@
 """Property tests: reports read requests and the daily usage as one source.
 
-1. A period reads a UTC day from the aggregate exactly when the day is marked as rolled up,
-   wholly in the period and at least RAW_DAYS before today; never without `daily`.
-2. A report counts each request once: a request of a day that reads the aggregate if it was
-   there at the rollup, any other request of the period from its raw row. That holds per
-   time bucket, model, key, team and org, in any scope and time zone, and every row falls in
-   a time bucket of the charts.
-3. Once days are rolled up, deleting old requests (kept for at least RAW_DAYS) changes no
-   report in whole UTC days.
-4. The keys lists' week and a key's last use follow the same two sources: the last use is
-   the newest request ever sent with the key, whichever of its rows are deleted.
-5. The Usage page shows whole UTC days that cover the time frame asked for, and its export's
-   figures add up to the page's totals.
+1. A report reads a UTC day from the daily usage only if the day is rolled up, lies wholly
+   inside the report's range and is at least 3 days (RAW_DAYS) before today. Everything
+   else, and every minute or hour report, is read from the requests.
+2. A report counts every request exactly once, whichever source its day is read from. This
+   holds per time bucket, model, key, team and org, for every viewer's scope and in any
+   time zone. (A request added after its day was rolled up is not in the daily usage, so a
+   report that reads that day there does not count it.)
+3. Once days are rolled up, deleting old requests changes no report over whole UTC days.
+4. A key's chart of the last week counts every request once, and its "last used" is the
+   time of the newest request ever sent with it, also after old requests are deleted.
+5. The Usage page widens the time frame asked for to whole UTC days, and the figures in its
+   CSV export add up to the totals on the page.
 """
 
 import csv

@@ -1,5 +1,5 @@
 from management.models.batch import Batch, BatchStatus, default_request_counts, generate_batch_id
-from management.models.daily_usage import DailyUsage, RolledUpDay, TokenKind
+from management.models.daily_usage import DailyUsage, RolledUpDay
 from management.models.file_object import FileObject, generate_file_id
 from management.models.mixins import LimitMixin, LimitSet
 from management.models.org import Org
@@ -47,7 +47,6 @@ __all__ = [
     "Team",
     "TeamMembership",
     "Token",
-    "TokenKind",
     "Usage",
     "UserGroup",
     "UserProfile",

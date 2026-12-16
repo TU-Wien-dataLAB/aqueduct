@@ -1,9 +1,9 @@
 """Property tests: the cache-backed rate limiter.
 
-3. A request is denied if and only if some window's bucket is at or over its limit.
+1. A request is denied if and only if some window's bucket is at or over its limit.
    There is at most one message per metric, always for the finest window exceeded, and
    its retry-after time is between 1 second and the window's length.
-4. With a request limit of N per minute and a model multiplier m, exactly ceil(N x m)
+2. With a request limit of N per minute and a model multiplier m, exactly ceil(N x m)
    requests get through in one minute (the tightest window wins, if a coarser window
    allows fewer). A denied request changes nothing, and recorded token usage adds up.
 """

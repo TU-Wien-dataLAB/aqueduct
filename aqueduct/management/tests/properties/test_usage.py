@@ -1,6 +1,5 @@
 """Property tests: token counts as Aqueduct stores and adds them up.
 
-The daily aggregate (#264) sums `Request` rows and costs (#265) price them, so:
 1. A stored row keeps input and output as given, with 0 <= cached <= input and
    0 <= reasoning <= output.
 2. Summing `Usage` does not depend on order or grouping.

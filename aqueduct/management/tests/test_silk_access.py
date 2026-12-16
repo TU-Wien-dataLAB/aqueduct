@@ -45,7 +45,14 @@ class SilkAccessTests(SimpleTestCase):
 
     def test_only_active_superusers_open_silk(self):
         project = Path(__file__).resolve().parents[2]
-        env = {**os.environ, "DJANGO_SETTINGS_MODULE": "aqueduct.settings", "SILKY_ENABLED": "True"}
+        env = {
+            **os.environ,
+            "DJANGO_SETTINGS_MODULE": "aqueduct.settings",
+            "SILKY_ENABLED": "True",
+            # The rest of the suite runs on SQLite, and a fresh interpreter loading the
+            # settings must not require a PostgreSQL driver that is not installed.
+            "DATABASE_ENGINE": "django.db.backends.sqlite3",
+        }
         run = subprocess.run(
             [sys.executable, "-c", PROBE],
             cwd=project,

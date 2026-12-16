@@ -1,13 +1,14 @@
 from pathlib import Path
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from management.auth import OIDCBackend
-from management.models import Org, ServiceAccount, Team, TeamMembership, UserProfile
+from management.models import Org, ServiceAccount, Team, TeamMembership, UserGroup, UserProfile
 from management.tests.helpers import join, make_token, make_user, seed_active_config
 from management.tests.test_oauth_team_creation import BASE_SETTINGS
 
@@ -148,3 +149,147 @@ class TeamAdminTest(TestCase):
         self.team.refresh_from_db()
         self.assertEqual(self.team.org, self.south)
         self.assertFalse(TeamMembership.objects.filter(team=self.team).exists())
+
+    def test_adds_a_member_from_a_hosted_org(self):
+        """A team that hosts another org may take a member from it."""
+        self.team.additional_orgs.add(self.south)
+        response = self.post(**{"teammembership_set-1-user_profile": self.foreigner.profile.pk})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(self.foreigner.profile, self.team.member_profiles.all())
+
+
+class CrossOrgMembershipTest(TestCase):
+    """A team may host other orgs: members come from any hosted org, not only its own."""
+
+    def setUp(self):
+        self.north = Org.objects.create(name="north")
+        self.south = Org.objects.create(name="south")
+        self.team = Team.objects.create(name="NLP", org=self.north)
+        self.north_user = make_user("north", self.north)
+        self.south_user = make_user("south", self.south)
+
+    def test_a_user_from_a_hosted_org_can_be_added(self):
+        self.team.additional_orgs.add(self.south)
+        join(self.south_user, self.team)
+        self.assertIn(self.south_user.profile, self.team.member_profiles.all())
+
+    def test_a_user_from_a_non_hosted_org_is_refused_by_clean(self):
+        membership = TeamMembership(user_profile=self.south_user.profile, team=self.team)
+        with self.assertRaises(ValidationError):
+            membership.full_clean()
+
+    def test_the_own_org_is_always_hosted(self):
+        join(self.north_user, self.team)
+        self.assertIn(self.north_user.profile, self.team.member_profiles.all())
+
+    def test_user_profile_clean_allows_a_hosted_team(self):
+        self.team.additional_orgs.add(self.south)
+        join(self.south_user, self.team)
+        self.south_user.profile.clean()  # No ValidationError
+
+    def test_user_profile_clean_refuses_a_non_hosted_team(self):
+        join(self.south_user, self.team)
+        with self.assertRaises(ValidationError):
+            self.south_user.profile.clean()
+
+    def test_member_teams_includes_a_hosted_team(self):
+        self.team.additional_orgs.add(self.south)
+        join(self.south_user, self.team)
+        self.assertIn(self.team, self.south_user.profile.member_teams())
+
+    def test_member_teams_excludes_a_non_hosted_team(self):
+        join(self.south_user, self.team)
+        self.assertNotIn(self.team, self.south_user.profile.member_teams())
+
+    def test_member_teams_admin_includes_a_hosted_team_where_admin(self):
+        self.team.additional_orgs.add(self.south)
+        join(self.south_user, self.team, is_admin=True)
+        self.assertIn(self.team, self.south_user.profile.member_teams(admin=True))
+
+    def test_is_team_admin_true_for_a_hosted_team_admin(self):
+        self.team.additional_orgs.add(self.south)
+        join(self.south_user, self.team, is_admin=True)
+        self.assertTrue(self.south_user.profile.is_team_admin(self.team))
+
+    def test_managed_teams_includes_a_hosted_team_where_team_admin(self):
+        self.team.additional_orgs.add(self.south)
+        join(self.south_user, self.team, is_admin=True)
+        self.assertIn(self.team, self.south_user.profile.managed_teams())
+
+    def test_an_org_admin_manages_hosted_teams_where_team_admin(self):
+        self.team.additional_orgs.add(self.south)
+        org_admin = make_user("org-admin", self.south, UserGroup.ORG_ADMIN)
+        join(org_admin, self.team, is_admin=True)
+        self.assertIn(self.team, org_admin.profile.managed_teams())
+
+    def test_a_member_of_a_hosted_team_sees_it(self):
+        self.team.additional_orgs.add(self.south)
+        join(self.south_user, self.team)
+        self.assertIn(self.team, self.south_user.profile.visible_teams())
+
+
+@override_settings(LITELLM_ROUTER_CONFIG_FILE_PATH=ROUTER_CONFIG)
+class CrossOrgLimitTest(TestCase):
+    """Limits resolve by the token's own hierarchy, never by the creator's org."""
+
+    def setUp(self):
+        self.north = Org.objects.create(name="north", requests_per_minute=100)
+        self.south = Org.objects.create(name="south", requests_per_minute=7)
+        self.team = Team.objects.create(name="NLP", org=self.north, requests_per_minute=5)
+        self.team.additional_orgs.add(self.south)
+        self.south_user = make_user("south", self.south)
+        join(self.south_user, self.team, is_admin=True)
+        self.sa = ServiceAccount.objects.create(name="pipeline", team=self.team)
+
+    def test_a_service_account_token_uses_team_org_limits(self):
+        token = make_token(self.south_user, "pipeline", service_account=self.sa)
+        self.assertEqual(token.get_limits().requests_per_minute, 5)  # team, then north org
+
+    def test_a_service_account_token_ignores_the_creators_org(self):
+        self.team.requests_per_minute = None
+        self.team.save(update_fields=["requests_per_minute"])
+        token = make_token(self.south_user, "pipeline", service_account=self.sa)
+        # Falls to the team's org (north=100), never the creator's org (south=7).
+        self.assertEqual(token.get_limits().requests_per_minute, 100)
+
+    def test_a_personal_token_uses_the_users_own_org_limits(self):
+        token = make_token(self.south_user, "laptop")
+        # Team limits never apply to a user's personal key: own org (south=7) wins.
+        self.assertEqual(token.get_limits().requests_per_minute, 7)
+
+
+class CrossOrgTeamDetailTest(TestCase):
+    def setUp(self):
+        self.north = Org.objects.create(name="north")
+        self.south = Org.objects.create(name="south")
+        self.team = Team.objects.create(name="NLP", org=self.north)
+        self.team.additional_orgs.add(self.south)
+        self.admin = make_user("admin", self.north, UserGroup.ORG_ADMIN)
+        self.south_user = make_user("south", self.south)
+        self.east_user = make_user("east", Org.objects.create(name="east"))
+
+    def test_available_profiles_include_users_from_hosted_orgs(self):
+        page = self.as_user(self.admin).get(reverse("team", args=[self.team.id]))
+        ids = [profile.pk for profile in page.context["available_profiles"]]
+        self.assertIn(self.south_user.profile.pk, ids)
+        self.assertNotIn(self.east_user.profile.pk, ids)
+
+    def test_adding_a_member_from_a_hosted_org(self):
+        self.as_user(self.admin)
+        self.client.post(
+            reverse("team", args=[self.team.id]),
+            {"user_profile_to_add_id": self.south_user.profile.id},
+        )
+        self.assertIn(self.south_user.profile, self.team.member_profiles.all())
+
+    def test_adding_a_member_from_a_non_hosted_org_is_refused(self):
+        self.as_user(self.admin)
+        self.client.post(
+            reverse("team", args=[self.team.id]),
+            {"user_profile_to_add_id": self.east_user.profile.id},
+        )
+        self.assertNotIn(self.east_user.profile, self.team.member_profiles.all())
+
+    def as_user(self, user):
+        self.client.force_login(user)
+        return self.client

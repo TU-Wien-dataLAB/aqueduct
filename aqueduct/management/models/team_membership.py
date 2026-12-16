@@ -27,7 +27,7 @@ class TeamMembership(models.Model):
             team = self.team
         except Team.DoesNotExist:
             return
-        if team.org_id != self.user_profile.org_id:
+        if not team.hosts_org(self.user_profile.org_id):
             raise ValidationError(
                 {"user_profile": f"{self.user_profile.user.email} is in another organization."}
             )

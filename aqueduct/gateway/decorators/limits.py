@@ -87,8 +87,9 @@ def token_concurrency_key(token: "Token") -> str:
 
 def token_concurrency_limit(token: "Token") -> int:
     """Returns concurrent requests limit for the token."""
-    if token.concurrent_requests_limit is not None:
-        # Short-circuit if the limit is set on the token to avoid db queries
+    if token.concurrent_requests_limit:
+        # Short-circuit if the limit is set on the token to avoid db queries.
+        # A limit of 0 means the server default, which `get_limits` resolves.
         return token.concurrent_requests_limit
     return token.get_limits().concurrent_requests_limit
 
@@ -146,7 +147,8 @@ class RedisConcurrencyLimiter:
         now = seconds + microseconds / 1_000_000
         async with self.redis.pipeline(transaction=False) as pipe:
             for key in keys:
-                pipe.zcount(key, now, "+inf")
+                # Exclusive: a lease expiring right now is expired, as for acquire and refresh.
+                pipe.zcount(key, f"({now}", "+inf")
             counts: list[int] = await pipe.execute()
         return counts
 

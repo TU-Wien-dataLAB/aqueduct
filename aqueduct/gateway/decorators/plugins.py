@@ -102,18 +102,16 @@ def generate_plugin_stub(endpoints: list[dict[str, Any]], class_name: str = "MyP
         lines.append("    # No endpoints selected: the plugin runs on every endpoint.")
         lines.append("    endpoints = []")
     lines.append("")
-    lines.append("    def before_request(self, *args, **kwargs) -> dict | None:")
+    lines.append("    def before_request(self, request, token, body) -> dict | None:")
     if type_names:
         lines.append(f"        # Request body is validated against: {', '.join(type_names)}")
     lines.append(
         '        """Optionally transform/replace the request body.\n'
         "\n"
-        "        The gateway calls this as ``before_request(request, token, body)``; name\n"
-        "        only the parameters you need. Return the (possibly mutated) body to pass\n"
-        "        downstream, or ``None`` to leave the body unchanged.\n"
+        "        Return the (possibly mutated) body to pass downstream, or ``None``\n"
+        "        to leave the body unchanged.\n"
         '        """'
     )
-    lines.append("        request, token, body = args")
     lines.append("        return body")
     lines.append("")
     if has_json:

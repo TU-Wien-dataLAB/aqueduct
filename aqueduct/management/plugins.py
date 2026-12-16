@@ -8,10 +8,12 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.core.exceptions import ValidationError
 
-from management.models import Snippet, SnippetType
+from management.models import Snippet, SnippetType, Token
 
 if TYPE_CHECKING:
     from datetime import datetime
+
+    from django.http import HttpRequest
 
     from gateway.response_type import RawJsonResponse, RawStreamingResponse
 
@@ -29,13 +31,15 @@ class PluginSnippet:
     #: Internal bookkeeping for per-hook timing (not part of the plugin API).
     processing_time_ms: int = 0
 
-    def before_request(self, *args: Any, **kwargs: Any) -> Any | None:
-        """Optionally transform/replace the request body.
+    def before_request(
+        self, request: HttpRequest, token: Token, body: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Run before the request is forwarded upstream.
 
-        The gateway calls this hook as ``before_request(request, token, body)``; the
-        ``*args``/``**kwargs`` signature lets a subclass name only the parameters it
-        needs. Return the (possibly mutated) body to pass downstream, or ``None``
-        to leave the body unchanged.
+        ``body`` is the validated request body (e.g. ``CompletionCreateParams`` for
+        ``chat/completions``); ``token`` is the caller's ``Token``. Return the
+        (possibly mutated) body to pass downstream, or ``None`` to leave it unchanged.
+        Default: returns ``None``.
         """
 
     def after_response(self, response: RawJsonResponse) -> RawJsonResponse | None:
@@ -43,6 +47,7 @@ class PluginSnippet:
 
         Requires a non-streaming request type — i.e. a JSON-only API URL.
         Return a replacement response, or ``None`` to keep the response unchanged.
+        Default: returns ``None``.
         """
 
     def after_streaming_response(
@@ -53,7 +58,7 @@ class PluginSnippet:
 
         Requires a streaming request type — i.e. a streaming-capable API URL
         (e.g. ``chat/completions``). Return a replacement response, or ``None``
-        to keep the response unchanged.
+        to keep the response unchanged. Default: returns ``None``.
         """
 
 

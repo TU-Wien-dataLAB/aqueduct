@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import logging
 from collections.abc import AsyncGenerator
@@ -49,7 +50,7 @@ from management.models import (
 from management.models.resource import SUBJECT_FIELDS, SUBJECT_LABEL_RELATIONS
 from management.plugins import PluginSnippet, compile_plugin_class
 from management.resource_access import resource_access
-from management.snippets import ConfigSnippet, compile_snippet, get_config_snippet
+from management.snippets import CONFIG_METHODS, ConfigSnippet, compile_snippet, get_config_snippet
 
 log = logging.getLogger("aqueduct")
 
@@ -1230,11 +1231,11 @@ class MyPlugin(PluginSnippet):
     #: Empty means the plugin runs on every endpoint.
     endpoints = []
 
-    def before_request(self, *args, **kwargs):
+    def before_request(self, request, token, body):
         """Optionally transform/replace the request body.
 
-        Called as ``before_request(request, token, body)``. Return the (possibly
-        mutated) body to pass downstream, or ``None`` to leave it unchanged.
+        Return the (possibly mutated) body to pass downstream, or ``None`` to
+        leave it unchanged.
         """
         return None
 
@@ -1252,6 +1253,39 @@ PLUGIN_TEST_PAYLOAD_EXAMPLE = {
     "messages": [{"role": "user", "content": "Hello"}],
     "max_tokens": 50,
 }
+
+
+PLUGIN_HOOKS = ("before_request", "after_response", "after_streaming_response")
+
+
+def _format_annotation(annotation: Any) -> str:
+    # ``management.plugins`` uses postponed annotations, so these are already the
+    # source text; ``management.snippets`` annotations are real typing objects.
+    if isinstance(annotation, str):
+        return annotation
+    return inspect.formatannotation(annotation).replace("typing.", "")
+
+
+def _method_signature(cls: type, name: str) -> str:
+    sig = inspect.signature(getattr(cls, name))
+    params = []
+    for param in sig.parameters.values():
+        if param.annotation is inspect.Parameter.empty:
+            params.append(param.name)
+        else:
+            params.append(f"{param.name}: {_format_annotation(param.annotation)}")
+    result = f"def {name}({', '.join(params)})"
+    if sig.return_annotation is not inspect.Signature.empty:
+        result += f" -> {_format_annotation(sig.return_annotation)}"
+    return result
+
+
+def snippet_reference(cls: type, method_names: tuple[str, ...]) -> list[dict[str, str]]:
+    """Signature and docstring of each overridable method of a snippet base class."""
+    return [
+        {"signature": _method_signature(cls, name), "doc": inspect.getdoc(getattr(cls, name)) or ""}
+        for name in method_names
+    ]
 
 
 class _ConsoleUser:
@@ -1337,6 +1371,17 @@ class SnippetAdmin(admin.ModelAdmin):
         extra_context = extra_context or {}
         extra_context["plugin_default_code"] = PLUGIN_DEFAULT_CODE
         extra_context["config_default_code"] = TEST_CODE_EXAMPLE
+        extra_context["config_reference"] = snippet_reference(ConfigSnippet, CONFIG_METHODS)
+        extra_context["plugin_reference"] = [
+            {
+                "signature": "endpoints: ClassVar[list[str]] = []",
+                "doc": (
+                    'Normalized endpoint paths this plugin applies to (e.g. "chat/completions").'
+                    " Empty means the plugin applies to every endpoint."
+                ),
+            },
+            *snippet_reference(PluginSnippet, PLUGIN_HOOKS),
+        ]
         return super().changeform_view(request, object_id, form_url, extra_context)
 
     def get_urls(self) -> list[URLPattern]:

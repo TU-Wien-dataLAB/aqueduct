@@ -84,7 +84,7 @@ class GeneratePluginStubTestCase(TestCase):
             [self._ep("chat/completions", "CompletionCreateParams", "json_or_streaming")]
         )
         # Hook signatures are fixed; only a comment carries the request-body type.
-        self.assertIn("def before_request(self, *args, **kwargs) -> dict | None:", stub)
+        self.assertIn("def before_request(self, request, token, body) -> dict | None:", stub)
         self.assertNotIn("from __future__ import annotations", stub)
         self.assertNotIn("body: CompletionCreateParams", stub)
         self.assertIn("# Request body is validated against: CompletionCreateParams", stub)
@@ -96,7 +96,7 @@ class GeneratePluginStubTestCase(TestCase):
                 self._ep("embeddings", "EmbeddingCreateParams", "json"),
             ]
         )
-        self.assertIn("def before_request(self, *args, **kwargs) -> dict | None:", stub)
+        self.assertIn("def before_request(self, request, token, body) -> dict | None:", stub)
         # Both request-body types are documented for the author via comment only.
         comment = (
             "# Request body is validated against: CompletionCreateParams, EmbeddingCreateParams"

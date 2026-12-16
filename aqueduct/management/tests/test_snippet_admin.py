@@ -272,6 +272,25 @@ class SnippetAdminAuthorizationTestCase(TestCase):
         self.assertContains(resp, reverse("admin:management_snippet_test_console"))
         self.assertContains(resp, reverse("admin:management_snippet_plugin_test_console"))
 
+    def test_existing_snippet_change_form_shows_method_reference(self):
+        # Opening an existing snippet shows the base-class signatures, so authors can
+        # see what they can override even when the editor holds only their own code.
+        snippet = Snippet.objects.create(
+            name="p", type=SnippetType.PLUGIN, code="class P(PluginSnippet):\n    pass\n"
+        )
+        self.client.force_login(self.superuser)
+        resp = self.client.get(reverse("admin:management_snippet_change", args=[snippet.pk]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'id="plugin-reference"')
+        self.assertContains(resp, 'id="config-reference"')
+        self.assertContains(
+            resp,
+            "def before_request(self, request: HttpRequest, token: Token, body: dict[str, Any])",
+        )
+        self.assertContains(resp, "def after_response(self, response: RawJsonResponse)")
+        self.assertContains(resp, "def org_name(self, claims: dict[str, Any])")
+        self.assertContains(resp, "Default: ``&quot;default&quot;``.")
+
     def test_non_superuser_staff_forbidden_on_changelist(self):
         self.client.force_login(self.staff)
         resp = self.client.get(self.changelist_url)

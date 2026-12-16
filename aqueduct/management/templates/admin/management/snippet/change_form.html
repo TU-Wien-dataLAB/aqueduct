@@ -93,6 +93,30 @@
       padding: 0.25rem 0.6rem;
       white-space: nowrap;
     }
+    /* Reference panel listing the overridable methods of the base class. */
+    .snippet-reference {
+      margin: 0.75rem 0 0;
+      border: 1px solid var(--hairline-color, #d1d5db);
+      border-radius: 4px;
+      padding: 0.5rem 0.75rem;
+    }
+    .snippet-reference summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .snippet-reference dl {
+      margin: 0.5rem 0 0;
+    }
+    .snippet-reference dt code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+    .snippet-reference dd {
+      margin: 0.25rem 0 0.75rem 1rem;
+      color: var(--body-quiet-color, #6b7280);
+      white-space: pre-wrap;
+    }
   </style>
 {% endblock %}
 
@@ -100,6 +124,42 @@
   {{ block.super }}
   <script type="text/template" id="config-default-code">{{ config_default_code|safe }}</script>
   <script type="text/template" id="plugin-default-code">{{ plugin_default_code|safe }}</script>
+  <details class="snippet-reference" id="config-reference" data-snippet-type="config" open hidden>
+    <summary>ConfigSnippet reference: methods you can override</summary>
+    <dl>
+      {% for item in config_reference %}
+        <dt><code>{{ item.signature }}</code></dt>
+        <dd>{{ item.doc }}</dd>
+      {% endfor %}
+    </dl>
+  </details>
+  <details class="snippet-reference" id="plugin-reference" data-snippet-type="plugin" open hidden>
+    <summary>PluginSnippet reference: attributes and hooks you can override</summary>
+    <dl>
+      {% for item in plugin_reference %}
+        <dt><code>{{ item.signature }}</code></dt>
+        <dd>{{ item.doc }}</dd>
+      {% endfor %}
+    </dl>
+  </details>
+  <script>
+    // Show the reference panel for the selected snippet type below the code editor.
+    (function () {
+      var typeSel = document.getElementById("id_type");
+      var codeRow = document.querySelector(".form-row.field-code");
+      var panels = document.querySelectorAll(".snippet-reference");
+      if (!codeRow) return;
+      panels.forEach(function (panel) { codeRow.appendChild(panel); });
+      function syncReference() {
+        var type = typeSel ? typeSel.value : "config";
+        panels.forEach(function (panel) {
+          panel.hidden = panel.dataset.snippetType !== type;
+        });
+      }
+      syncReference();
+      if (typeSel) typeSel.addEventListener("change", syncReference);
+    })();
+  </script>
   <script type="module">
     import {EditorView, basicSetup} from "codemirror";
     import {python} from "@codemirror/lang-python";

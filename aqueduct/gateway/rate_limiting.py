@@ -6,10 +6,12 @@ usage analytics only).
 
 A bucket is keyed by ``(token_id, window)`` and holds a dict::
 
-    {"req": 0.0, "in": 0, "out": 0}
+    {"req": Fraction(0), "in": 0, "out": 0}
 
-``req`` is the weighted request budget (fractional, ``1/multiplier(model)`` per
-request), ``in``/``out`` are input/output token counts. Buckets are *not*
+``req`` is the weighted request budget (``1/multiplier(model)`` per request, kept
+as an exact ``Fraction`` so that budgets add up: in floats, ten requests at
+multiplier 10 use 0.9999999999999999 of 1 and an eleventh gets through), ``in``/``out``
+are input/output token counts. Buckets are *not*
 sliding windows: one dedicated bucket per window with a TTL of ``2 x window`` so
 a bucket created late in a window still outlives it. New windows get new
 ``window_id``s; stale buckets just expire.
@@ -32,6 +34,7 @@ import math
 from collections.abc import Collection
 from contextlib import AbstractContextManager
 from datetime import datetime
+from fractions import Fraction
 from typing import Any
 
 from django.conf import settings
@@ -71,8 +74,16 @@ def _lock_key(token_id: int) -> str:
     return f"rl:lock:{token_id}"
 
 
-def _new_bucket() -> dict[str, float]:
-    return {"req": 0.0, "in": 0, "out": 0}
+def _new_bucket() -> dict[str, Fraction | float]:
+    return {"req": Fraction(0), "in": 0, "out": 0}
+
+
+def _request_cost(request_multiplier: float) -> Fraction:
+    """The request budget one request uses: exactly ``1/request_multiplier``.
+
+    The multiplier is read as written in the router config, so 0.1 is exactly 1/10.
+    """
+    return 1 / Fraction(str(request_multiplier))
 
 
 def _ttl(window_seconds: int) -> int:
@@ -93,7 +104,7 @@ def _seconds_left(window_seconds: int, now: datetime) -> int:
 
 def _evaluate(
     windows: list[tuple[str, int, int | None, int | None, int | None]],
-    buckets: dict[str, dict[str, float]],
+    buckets: dict[str, dict[str, Fraction | float]],
     keys: list[str],
     request_multiplier: float,
     now: datetime,
@@ -143,7 +154,7 @@ def check_and_reserve(
     # (each request consumes 1/multiplier of budget) and the request limit shown in
     # a 429 message (base limit x multiplier = effective capacity for this model).
     request_multiplier = get_model_request_limit_multiplier(model) if model else 1.0
-    delta = 1.0 / request_multiplier
+    delta = _request_cost(request_multiplier)
 
     now = timezone.now()
     keys = [_bucket_key(token_id, name, now) for name, _secs, *_rest in windows]
@@ -231,7 +242,7 @@ def get_per_token_usage(token_ids: Collection[int]) -> dict[int, dict[str, dict[
     for key in keys:
         tid, name = key_index[key]
         bucket = raw.get(key) or _new_bucket()
-        result[tid][name]["req"] = bucket["req"]
-        result[tid][name]["in"] = bucket["in"]
-        result[tid][name]["out"] = bucket["out"]
+        result[tid][name]["req"] = float(bucket["req"])
+        result[tid][name]["in"] = int(bucket["in"])
+        result[tid][name]["out"] = int(bucket["out"])
     return result

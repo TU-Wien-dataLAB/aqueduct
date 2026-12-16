@@ -1,5 +1,6 @@
 import atexit
 import logging
+import os
 import unittest
 from typing import TYPE_CHECKING
 
@@ -8,6 +9,7 @@ from django.core.cache import caches
 from django.core.signals import setting_changed
 from django.dispatch import receiver
 from django.test.runner import DiscoverRunner, ParallelTestSuite, RemoteTestResult, RemoteTestRunner
+from hypothesis import settings as hypothesis_settings
 
 from gateway import config
 from mock_api.mock_server import MockAPIServer
@@ -16,6 +18,21 @@ if TYPE_CHECKING:
     from gateway.tests.utils.mcp import MCPEverythingServer
 
 logger = logging.getLogger("aqueduct")
+
+# Hypothesis profiles for the property tests (tagged "property"), chosen with the
+# HYPOTHESIS_PROFILE env var. Django's per-test setup makes example timings noisy, so
+# no profile has a deadline.
+# - dev (default): quick feedback while writing code.
+# - ci: the required PR check; a fixed seed, so a PR never fails on a lucky draw.
+# - thorough: the nightly run and long local runs; random, with many more examples.
+hypothesis_settings.register_profile("dev", deadline=None)
+hypothesis_settings.register_profile(
+    "ci", max_examples=500, deadline=None, derandomize=True, print_blob=True, database=None
+)
+hypothesis_settings.register_profile(
+    "thorough", max_examples=10_000, deadline=None, print_blob=True
+)
+hypothesis_settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 
 class MockServerState:

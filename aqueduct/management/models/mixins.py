@@ -259,7 +259,10 @@ class LimitMixin(models.Model):
         larger-window limit above that is unreachable and therefore meaningless, so
         the multipliers are bounded by the number of minutes in the window. The
         lower bound ``1`` rejects ``0`` (which would make the derived limit ``0`` and
-        block every request).
+        block every request). For the same reason, a day limit below the hour limit
+        would make the hour limit unreachable, so the daily multiplier is at least the
+        hourly one. These checks see one object only: a value inherited from another
+        object (for example the org's hourly multiplier) is not checked against it.
         """
         super().clean()
         errors: dict[str, str] = {}
@@ -280,6 +283,14 @@ class LimitMixin(models.Model):
         ):
             errors["daily_limit_multiplier"] = (
                 "Cannot exceed 24 x hourly_limit_multiplier (a day has 24 hours)."
+            )
+        if (
+            self.hourly_limit_multiplier is not None
+            and self.daily_limit_multiplier is not None
+            and self.daily_limit_multiplier < self.hourly_limit_multiplier
+        ):
+            errors["daily_limit_multiplier"] = (
+                "Cannot be less than hourly_limit_multiplier (a day is longer than an hour)."
             )
         if errors:
             raise ValidationError(errors)

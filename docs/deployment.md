@@ -321,6 +321,8 @@ shared state, so every pod reports the same value: aggregate them with
 | `aqueduct_inflight_requests` | gauge | `model` | gateway-wide | Requests holding a concurrency slot of the model |
 | `aqueduct_model_concurrency_limit` | gauge | `model` | gateway-wide | Concurrent requests allowed for the model |
 | `aqueduct_requests_last_minute` | gauge | `model`, `status` | gateway-wide | Requests in the last 60 seconds by HTTP status code, `pending` while unfinished |
+| `aqueduct_batches` | gauge | `status` | gateway-wide | Batches by status, as last reloaded from the Files/Batches API |
+| `aqueduct_batches_cancelling_oldest_seconds` | gauge | | gateway-wide | Seconds since the oldest batch in `cancelling` started cancelling, 0 without one |
 | `aqueduct_scrape_duration_seconds` | gauge | | per pod | Time spent collecting the Aqueduct metrics |
 
 The standard `process_*` and `python_*` metrics of the Prometheus client are
@@ -334,8 +336,15 @@ requests rejected before a request record exists. The pool counters count since
 the pod's pool started, and the pool metrics are left out when no connection
 pool is configured (SQLite).
 
-A scrape always answers `200`. If the database does not answer,
-`aqueduct_db_up` is 0 and `aqueduct_requests_last_minute` is left out; if Redis
+A batch's status changes only when Aqueduct reloads it from the Files/Batches API:
+when users list or retrieve batches, when they create one at their batch limit, and
+with the admin action "Reload from upstream". A batch stays in `cancelling` when that
+API loses it, for example when OGX is killed while the batch runs. Users can hold as
+many batches in `cancelling` as their batch limit, so alert when
+`aqueduct_batches_cancelling_oldest_seconds` exceeds an hour or so.
+
+A scrape always answers `200`. If the database does not answer, `aqueduct_db_up` is
+0 and `aqueduct_requests_last_minute` and the batch metrics are left out; if Redis
 does not answer, `aqueduct_redis_up` is 0 and `aqueduct_inflight_requests` is
 left out. A scrape takes at most one pool connection, waits for it at most
 `HEALTH_DB_TIMEOUT` seconds and gives it back before answering. PostgreSQL cancels

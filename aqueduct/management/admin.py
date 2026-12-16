@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from asgiref.sync import async_to_sync
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
@@ -265,7 +266,9 @@ def reload_from_upstream(modeladmin, request, queryset):
         results = await asyncio.gather(*[reload_obj(obj) for obj in objects])
         errors.extend(r for r in results if r)
 
-    asyncio.run(reload_all())
+    # Not asyncio.run: under ASGI this view runs in asgiref's thread-sensitive executor, and
+    # the async ORM calls in the reload must be sent back to it, which only async_to_sync does.
+    async_to_sync(reload_all)()
 
     if errors:
         for error in errors:

@@ -13,6 +13,8 @@
 6. A model's limit is its `max_parallel_requests`, else the router's
    `default_max_parallel_requests`, else the settings default, under every one of its
    names. An unknown name gets the settings default.
+7. A token is held to the limit shown for it: its own, else its team's or user's, else
+   its org's. A limit of 0, or none at all, means the server default.
 """
 
 import asyncio
@@ -48,9 +50,15 @@ from gateway.decorators.limits import (
     model_concurrency_key,
     model_concurrency_limit,
     token_concurrency_key,
+    token_concurrency_limit,
 )
-from gateway.tests.properties.strategies import router_configs, slot_limits
-from management.models import Token
+from gateway.tests.properties.strategies import (
+    concurrency_limits,
+    limiters,
+    router_configs,
+    slot_limits,
+)
+from management.models import LimitSet, Token
 
 TTL = 60
 DEFAULT_MODEL_LIMIT = 2
@@ -120,11 +128,9 @@ class _FakeRedisMachine(RuleBasedStateMachine):
         """Each key's `count_unexpired` matches the expiries of the leases it should hold."""
         keys = sorted(expiries)
         for key, count in zip(keys, self.run(self.limiter.count_unexpired(keys)), strict=True):
+            # A lease is expired from the instant of its expiry on, also for the count.
             live = sum(expiry > self.now for expiry in expiries[key])
-            # count_unexpired also counts a lease at the instant it expires, unlike
-            # acquire and refresh (a known inconsistency), so accept either.
-            at_edge = sum(expiry >= self.now for expiry in expiries[key])
-            assert live <= count <= at_edge, (key, count, live, at_edge)
+            assert count == live, (key, count, live)
             assert count <= limits[key], (key, count, limits[key])
 
     def teardown(self):
@@ -486,3 +492,19 @@ class ModelLimitProperties(SimpleTestCase):
             self.assertEqual(model_concurrency_limit(UNKNOWN_MODEL), 7)
             keys = {model_concurrency_key(public) for public in setup.limits}
             self.assertEqual(len(keys), len(setup.limits))
+
+
+@tag("property")
+@override_settings(AQUEDUCT_DEFAULT_TOKEN_CONCURRENT_REQUESTS_LIMIT=7)
+class TokenLimitProperties(SimpleTestCase):
+    @given(concurrency_limits, st.lists(limiters(), max_size=2))
+    # A limit of 0 on the token used to refuse every request instead of falling back.
+    @example(own_limit=0, fallbacks=[])
+    @example(own_limit=0, fallbacks=[SimpleNamespace(concurrent_requests_limit=2)])
+    def test_a_token_is_held_to_the_limit_it_resolves_to(self, own_limit, fallbacks):
+        token = Token(id=1, name="token", concurrent_requests_limit=own_limit)
+        with patch.object(Token, "_get_obj_hierarchy", return_value=fallbacks):
+            enforced = token_concurrency_limit(token)
+        resolved = LimitSet.from_objects(token, fallbacks).concurrent_requests_limit
+        self.assertEqual(enforced, resolved)
+        self.assertGreater(enforced, 0)

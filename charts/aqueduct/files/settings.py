@@ -18,6 +18,7 @@ from typing import Any
 
 from celery.schedules import crontab
 from django.core.exceptions import ImproperlyConfigured
+from django.urls import reverse_lazy
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -118,7 +119,7 @@ OIDC_OP_AUTHORIZATION_ENDPOINT = os.environ.get("OIDC_OP_AUTHORIZATION_ENDPOINT"
 OIDC_OP_TOKEN_ENDPOINT = os.environ.get("OIDC_OP_TOKEN_ENDPOINT")
 OIDC_OP_USER_ENDPOINT = os.environ.get("OIDC_OP_USER_ENDPOINT")
 
-LOGIN_REDIRECT_URL = "/"  # Where to redirect after successful login
+LOGIN_REDIRECT_URL = reverse_lazy("tokens")  # Where to redirect after successful login
 LOGOUT_REDIRECT_URL = "/login/"  # Where to redirect after successful logout
 LOGIN_URL = "/login/"  # Where to redirect if user is not logged in
 
@@ -168,9 +169,24 @@ ADMIN_SUPERUSER_EMAILS = [
 EXTRA_NAV_LINKS = {
     "Bug Report": "https://github.com/TU-Wien-dataLAB/aqueduct/issues/new?template=bug_report.md",
     "Documentation": "https://tu-wien-datalab.github.io/aqueduct/",
+    "GitHub repository": "https://github.com/TU-Wien-dataLAB/aqueduct",
     # 'API Status': '/status/',  # Example internal path
     # 'About Us': 'about_page',  # Example named URL (assuming you have url(..., name='about_page'))
 }
+
+# A directory of theme files (<id>.css) that Settings offers beside light and dark. See management/themes.py.
+THEMES_DIR = os.getenv("THEMES_DIR") or None
+# The built-in themes (management/builtin_themes/) Settings offers beside light and dark, in order:
+# the Nth light theme sits beside the Nth dark one. Set to an empty string to offer none.
+BUILTIN_LIGHT_THEMES = [
+    t.strip() for t in os.getenv("BUILTIN_LIGHT_THEMES", "wireframe,nord,cupcake,riso,high-contrast-light").split(",") if t.strip()
+]
+BUILTIN_DARK_THEMES = [
+    t.strip() for t in os.getenv("BUILTIN_DARK_THEMES", "black,night,synthwave,phosphor,high-contrast-dark").split(",") if t.strip()
+]
+# The theme of each scheme for people who have not picked one: an offered theme's id, or light or dark.
+DEFAULT_LIGHT_THEME = os.getenv("DEFAULT_LIGHT_THEME") or "light"
+DEFAULT_DARK_THEME = os.getenv("DEFAULT_DARK_THEME") or "dark"
 
 RELAY_REQUEST_TIMEOUT = 60
 
@@ -179,9 +195,6 @@ REQUEST_RETENTION_DAYS = float(os.environ.get("REQUEST_RETENTION_DAYS", 7))
 REQUEST_RETENTION_SCHEDULE = os.environ.get("REQUEST_RETENTION_SCHEDULE", "0 4 * * *")
 
 LITELLM_ROUTER_CONFIG_FILE_PATH = os.environ.get("LITELLM_ROUTER_CONFIG_FILE_PATH")
-
-AQUEDUCT_DEFAULT_MODEL_EXCLUSION_LIST: list[str] = []
-AQUEDUCT_DEFAULT_MCP_SERVER_EXCLUSION_LIST: list[str] = []
 
 # Rate limiting (cache-backed minute/hour/day buckets; see gateway/rate_limiting.py)
 AQUEDUCT_RATE_LIMIT_ENABLED = os.getenv("AQUEDUCT_RATE_LIMIT_ENABLED", "True").lower() == "true"

@@ -4,6 +4,8 @@ model_list:
     model: openai/gpt-4.1-nano
     api_key: "os.environ/OPENAI_API_KEY"
   model_info:
+    # Stable resource ID: access rules and approval in the admin are linked to it,
+    # so keep it unchanged when renaming the model. Required and unique.
     id: gpt-4.1-nano
     aliases: ["main", "coding"]
     # Optional metadata shown on the Models page. Replace with actual values.
@@ -11,18 +13,19 @@ model_list:
     # maxTokens: 16000       # Maximum output tokens
     # thinkingLevels: ["low", "high", "max"]
     # model_card_url: "https://huggingface.co/example/model"
-- model_name: gpt-6-luna
+- model_name: LiquidAI/d1-3B
   litellm_params:
-    model: openai/gpt-6-luna
+    model: openai/LiquidAI/d1-3B
     api_key: "os.environ/OPENAI_API_KEY"
   model_info:
-    id: gpt-6-luna
-    aliases: ["decision"]
+    id: LiquidAI/d1-3B
+    aliases: ["decision", "d1-3b"]
 - model_name: text-embedding-ada-002
   litellm_params:
     model: openai/text-embedding-ada-002
     api_key: "os.environ/OPENAI_API_KEY"
   model_info:
+    id: text-embedding-ada-002
     mode: embedding
     aliases: ["embedding", "embed"]
     request_limit_multiplier: 2.0
@@ -39,6 +42,7 @@ model_list:
     model: openai/gpt-4o-mini-tts
     api_key: "os.environ/OPENAI_API_KEY"
   model_info:
+    id: gpt-4o-mini-tts
     mode: audio_speech
     aliases: ["tts", "voice"]
 - model_name: whisper-1

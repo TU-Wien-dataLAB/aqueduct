@@ -1,0 +1,38 @@
+{% comment %}
+Limits as a grid: per minute, per hour and per day × requests, input and output tokens, then concurrent requests.
+
+  - rows: LimitSet.rows(...): a row per window ("min"/"hour"/"day", then "concurrent" when it is enforced), each with `cells` of
+    {"limit", "source", "used"}; `source` lists where the value comes from, most important first, and shows
+    as a small label under the value.
+  - meters: show each window's use against its limit instead of the plain limit.
+
+{% endcomment %}
+{% load i18n humanize %}
+<div class="{% if not meters %}-mx-4 {% endif %}aq-scroll-x">
+    <table class="table table-sm{% if not meters %} table-tight{% endif %}">
+        <thead>
+            <tr>
+                <th><span class="sr-only">{% translate "Window" %}</span></th>
+                <th{% if not meters %} class="text-right"{% endif %}>{% translate "Requests" %}</th>
+                <th{% if not meters %} class="text-right"{% endif %}>{% translate "Input tokens" %}</th>
+                <th{% if not meters %} class="text-right"{% endif %}>{% translate "Output tokens" %}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in rows %}
+                <tr>
+                    <th scope="row" class="whitespace-nowrap font-medium">{% if row.window == "min" %}{% translate "Per minute" %}{% elif row.window == "hour" %}{% translate "Per hour" %}{% elif row.window == "day" %}{% translate "Per day" %}{% else %}{% translate "Concurrent" %}{% endif %}</th>
+                    {% for cell in row.cells %}
+                        <td class="align-top{% if not meters %} text-right{% endif %}">
+                            {% if meters and row.window != "concurrent" %}{% include "management/_meter.html" with used=cell.used limit=cell.limit label=None %}
+                            {% elif cell.limit is not None %}<span class="tabular-nums">{{ cell.limit|intcomma }}</span>
+                            {% else %}<span class="muted">{% translate "no limit" %}</span>{% endif %}
+                            {% if cell.source %}<span class="muted block text-xs">{% for source in cell.source %}{% if not forloop.first %}, {% endif %}{% if source.kind == "token" %}{% translate "key" %}{% elif source.kind == "team" %}{% blocktranslate with name=source.name %}team {{ name }}{% endblocktranslate %}{% elif source.kind == "userprofile" %}{% translate "personal" %}{% elif source.kind == "org" %}{% translate "organization" %}{% else %}{% translate "system default" %}{% endif %}{% endfor %}</span>{% endif %}
+                        </td>
+                    {% endfor %}
+                    {% if row.window == "concurrent" %}<td colspan="2"></td>{% endif %}
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>

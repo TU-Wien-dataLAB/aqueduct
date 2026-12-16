@@ -1,5 +1,6 @@
 """Chart contract checks: uv run python -m unittest discover -s charts/tests."""
 
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -33,6 +34,20 @@ class WebScalingTests(unittest.TestCase):
                 self.assertEqual(service["selector"], {"app": "test", "component": "web"})
                 self.assertNotIn("sessionAffinity", service)
 
+    def test_web_sleeps_before_sigterm_unless_disabled(self):
+        for values, expected in [
+            ({}, {"preStop": {"exec": {"command": ["sleep", "5"]}}}),
+            ({"web": {"preStopSleepSeconds": 15}}, {"preStop": {"exec": {"command": ["sleep", "15"]}}}),
+            ({"web": {"preStopSleepSeconds": 0}}, None),
+        ]:
+            with self.subTest(values=values):
+                pod = render(values)["Deployment", "test"]["spec"]["template"]["spec"]
+                self.assertEqual(pod["containers"][0].get("lifecycle"), expected)
+                # Only the web pods sit behind the Service.
+                for name in ("test-celery-worker", "test-celery-beat"):
+                    other = render(values)["Deployment", name]["spec"]["template"]["spec"]
+                    self.assertNotIn("lifecycle", other["containers"][0])
+
     def test_beat_is_a_non_overlapping_singleton_independent_of_web(self):
         resources = render({"web": {"replicas": 2}})
         beat = resources["Deployment", "test-celery-beat"]["spec"]
@@ -60,8 +75,9 @@ class WebScalingTests(unittest.TestCase):
                     self.assertEqual(init["name"], "migrate")
                     self.assertEqual(init["image"], pod["containers"][0]["image"])
                     self.assertEqual(init["command"], ["python", "/etc/aqueduct/migrate.py"])
+                    # The resource sync after migrations reads both connection files.
                     self.assertEqual({m["name"] for m in init["volumeMounts"]},
-                                     {"settings-py", "router-config", "migration-init"})
+                                     {"settings-py", "router-config", "mcp-config", "migration-init"})
                     self.assertEqual(init["env"], pod["containers"][0]["env"])
                     self.assertNotIn("sqlite-data", {v["name"] for v in pod["volumes"]})
 
@@ -188,6 +204,62 @@ class WebScalingTests(unittest.TestCase):
             container = resources[kind, name]["spec"]["template"]["spec"]["containers"][0]
             self.assertIn(limits, container["env"])
             self.assertNotIn("LITELLM_REDIS_URL", {item["name"] for item in container["env"]})
+
+
+class ConnectionFileTests(unittest.TestCase):
+    def test_mcp_config_defaults_to_no_servers_so_the_resource_sync_succeeds(self):
+        config = render()["ConfigMap", "test-mcp-config"]["data"]["mcp.json"]
+        self.assertEqual(json.loads(config), {"mcpServers": {}})
+
+    def test_mcp_config_is_rendered_from_values(self):
+        servers = {"mcpServers": {"search": {"id": "search", "type": "streamable-http",
+                                             "url": "http://search/mcp"}}}
+        config = render({"mcpConfig": servers})["ConfigMap", "test-mcp-config"]["data"]["mcp.json"]
+        self.assertEqual(json.loads(config), servers)
+
+
+class ThemesTests(unittest.TestCase):
+    def test_themes_are_mounted_into_web_and_named_in_the_environment(self):
+        css = '[data-theme="aqueduct"] { color-scheme: light; }\n'
+        resources = render({"themes": {"aqueduct.css": css}})
+        self.assertEqual(resources["ConfigMap", "test-themes"]["data"], {"aqueduct.css": css})
+        pod = resources["Deployment", "test"]["spec"]["template"]["spec"]
+        django = pod["containers"][0]
+        self.assertIn({"name": "themes", "mountPath": "/etc/aqueduct/themes"}, django["volumeMounts"])
+        self.assertIn({"name": "THEMES_DIR", "value": "/etc/aqueduct/themes"}, django["env"])
+        self.assertIn({"name": "themes", "configMap": {"name": "test-themes"}}, pod["volumes"])
+
+    def test_the_built_in_lists_and_defaults_are_named_in_the_environment(self):
+        resources = render(
+            {
+                "builtinLightThemes": ["riso", "nord"],
+                "builtinDarkThemes": [],
+                "defaultLightTheme": "riso",
+                "defaultDarkTheme": "phosphor",
+            }
+        )
+        django = resources["Deployment", "test"]["spec"]["template"]["spec"]["containers"][0]
+        for item in [
+            {"name": "BUILTIN_LIGHT_THEMES", "value": "riso,nord"},
+            {"name": "BUILTIN_DARK_THEMES", "value": ""},
+            {"name": "DEFAULT_LIGHT_THEME", "value": "riso"},
+            {"name": "DEFAULT_DARK_THEME", "value": "phosphor"},
+        ]:
+            self.assertIn(item, django["env"])
+
+    def test_no_themes_render_nothing(self):
+        resources = render()
+        self.assertNotIn(("ConfigMap", "test-themes"), resources)
+        django = resources["Deployment", "test"]["spec"]["template"]["spec"]["containers"][0]
+        names = {item["name"] for item in django["env"]}
+        for name in (
+            "THEMES_DIR",
+            "BUILTIN_LIGHT_THEMES",
+            "BUILTIN_DARK_THEMES",
+            "DEFAULT_LIGHT_THEME",
+            "DEFAULT_DARK_THEME",
+        ):
+            self.assertNotIn(name, names)
 
 
 class MetricsTests(unittest.TestCase):

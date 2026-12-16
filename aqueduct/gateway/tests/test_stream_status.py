@@ -521,6 +521,38 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
         self.assertEqual(req_cmpl.input_tokens, _o200k_count("Start a story:"))
         self.assertEqual(req_cmpl.output_tokens, _o200k_count("Once upon a time in Vienna"))
 
+    async def test_close_at_done_records_usage_once(self) -> None:
+        async def fake_stream():
+            yield _chunk("Hel")
+            yield _chunk(usage=LitellmUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15))
+
+        request_log = await self._make_request_log()
+        response = RawStreamingResponse(streaming_content=fake_stream(), request_log=request_log)
+        stream = _underlying_stream(response)
+        with patch("gateway.response_type.record_token_usage") as record:
+            async for chunk in stream:
+                if chunk == b"data: [DONE]\n\n":
+                    break
+            await stream.aclose()
+
+        record.assert_called_once()
+        await request_log.arefresh_from_db()
+        self.assertEqual(request_log.status_code, 200)
+
+    def test_estimate_input_tokens_logs_warning_on_failure(self) -> None:
+        from gateway.response_type import _estimate_input_tokens
+
+        with (
+            patch("gateway.response_type._count_text_tokens", side_effect=RuntimeError("boom")),
+            self.assertLogs("aqueduct", level="WARNING") as logs,
+        ):
+            result = _estimate_input_tokens({"messages": [{"role": "user", "content": "hi"}]})
+
+        self.assertEqual(result, 0)
+        self.assertTrue(
+            any("Failed to estimate input tokens, assuming zero" in msg for msg in logs.output)
+        )
+
 
 class AbortedStreamRateLimitBypassTests(ChatCompletionsBase):
     """End-to-end check that incomplete streams count toward token rate limits (#256)."""

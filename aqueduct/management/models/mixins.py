@@ -1,11 +1,9 @@
 import dataclasses
-from functools import partial
 from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models import BooleanField, JSONField
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -18,20 +16,20 @@ HOURS_PER_DAY = 24
 MINUTES_PER_DAY = HOURS_PER_DAY * MINUTES_PER_HOUR
 
 
-def _resolve_limits(
-    field_name: str, specific_limiter: "LimitMixin", fallbacks: "Iterable[LimitMixin] | None" = None
-) -> int | None:
-    """Resolves a single limit field value from the hierarchy of limiters."""
-    # Get value from the specific level first, defaulting to `None`
-    specific_value: int | None = getattr(specific_limiter, field_name, None)
-    if specific_value is not None:
-        return specific_value
-
-    if fallbacks:
-        specific, *fallbacks_left = fallbacks
-        return _resolve_limits(field_name, specific, fallbacks_left)
-
-    return None
+LIMIT_FIELDS = (
+    "requests_per_minute",
+    "input_tokens_per_minute",
+    "output_tokens_per_minute",
+    "hourly_limit_multiplier",
+    "daily_limit_multiplier",
+    "concurrent_requests_limit",
+)
+WINDOW_MULTIPLIERS = {"hour": "hourly_limit_multiplier", "day": "daily_limit_multiplier"}
+METRICS = (  # (usage key, per-minute field) per metric, as the gateway counts them.
+    ("req", "requests_per_minute"),
+    ("in", "input_tokens_per_minute"),
+    ("out", "output_tokens_per_minute"),
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -56,6 +54,11 @@ class LimitSet:
 
     # Add future limit fields here with default None
 
+    sources: "dict[str, LimitMixin]" = dataclasses.field(
+        default_factory=dict, compare=False, hash=False, repr=False
+    )
+    """The object that supplied each field; a field missing here has the system default."""
+
     @classmethod
     def from_objects(
         cls, specific_limiter: "LimitMixin", fallback_limiters: "Iterable[LimitMixin] | None" = None
@@ -78,20 +81,21 @@ class LimitSet:
         Returns:
             A LimitSet instance with the effectively resolved limits.
         """
-        _resolve = partial(
-            _resolve_limits, specific_limiter=specific_limiter, fallbacks=fallback_limiters
-        )
-
-        return cls(
-            requests_per_minute=_resolve("requests_per_minute"),
-            input_tokens_per_minute=_resolve("input_tokens_per_minute"),
-            output_tokens_per_minute=_resolve("output_tokens_per_minute"),
-            hourly_limit_multiplier=_resolve("hourly_limit_multiplier"),
-            daily_limit_multiplier=_resolve("daily_limit_multiplier"),
-            # Note: the concurrency limit does not default to None!
-            concurrent_requests_limit=_resolve("concurrent_requests_limit")
-            or settings.AQUEDUCT_DEFAULT_TOKEN_CONCURRENT_REQUESTS_LIMIT,
-        )
+        values: dict[str, int] = {}
+        sources: dict[str, LimitMixin] = {}
+        for field in LIMIT_FIELDS:
+            for limiter in (specific_limiter, *(fallback_limiters or ())):
+                value = getattr(limiter, field, None)
+                if value is not None:
+                    values[field], sources[field] = value, limiter
+                    break
+        # Note: the concurrency limit does not default to None!
+        if not values.get("concurrent_requests_limit"):
+            values["concurrent_requests_limit"] = (
+                settings.AQUEDUCT_DEFAULT_TOKEN_CONCURRENT_REQUESTS_LIMIT
+            )
+            sources.pop("concurrent_requests_limit", None)
+        return cls(**values, sources=sources)
 
     def _hourly_mult(self) -> int:
         return (
@@ -143,6 +147,58 @@ class LimitSet:
                 self._scaled(self.output_tokens_per_minute, d),
             ),
         ]
+
+    def source(self, *fields: str) -> list[dict[str, str | None]]:
+        """Where a value made of ``fields`` comes from, most important first.
+
+        Each source is ``{"kind": "token" | "team" | "userprofile" | "org" | "default",
+        "name": ...}``. The first field is the value's own; a later field (a window
+        multiplier) only adds its source when an object set it and it differs.
+        """
+        first, *rest = fields
+        limiters = [self.sources.get(first)]
+        limiters += [s for s in map(self.sources.get, rest) if s is not None]
+        unique = [s for i, s in enumerate(limiters) if s not in limiters[:i]]
+        return [
+            {"kind": s._meta.model_name, "name": getattr(s, "name", "")}
+            if s is not None
+            else {"kind": "default", "name": ""}
+            for s in unique
+        ]
+
+    def rows(
+        self, usage: dict[str, dict[str, float]] | None = None, own: str | None = None
+    ) -> list[dict[str, object]]:
+        """The limits as the pages show them: a row per window, then concurrency.
+
+        Each window row has ``window`` ("min"/"hour"/"day") and ``cells`` for
+        requests, input tokens and output tokens, each ``{"limit", "source", "used"}``.
+        The hour and day limits are the ones ``windows()`` derives, as the gateway
+        enforces them, so their source adds the multiplier's when an object set it.
+        ``source`` leaves out the kind ``own`` (the object the page is about) and is
+        empty without a limit. ``used`` comes from ``usage``, as returned by
+        ``gateway.rate_limiting.get_per_token_usage(...)[token_id]``, and is ``None``
+        without it. The last row has ``window`` "concurrent" and a single cell; it is
+        left out when the gateway doesn't enforce the token concurrency limit
+        (``AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED`` off).
+        """
+
+        def cell(limit: int | None, fields: list[str], used: float | None) -> dict[str, object]:
+            source = self.source(*fields) if limit is not None else []
+            return {"limit": limit, "source": [s for s in source if s["kind"] != own], "used": used}
+
+        rows: list[dict[str, object]] = []
+        for name, _seconds, *limits in self.windows():
+            extra = [WINDOW_MULTIPLIERS[name]] if name in WINDOW_MULTIPLIERS else []
+            cells = [
+                cell(limit, [field, *extra], usage[name][key] if usage else None)
+                for (key, field), limit in zip(METRICS, limits, strict=True)
+            ]
+            rows.append({"window": name, "cells": cells})
+        if settings.AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED:
+            concurrent = cell(self.concurrent_requests_limit, ["concurrent_requests_limit"], None)
+            rows.append({"window": "concurrent", "cells": [concurrent]})
+        return rows
 
     def has_any_rate_limit(self) -> bool:
         """Returns True if any window has any non-None rate limit."""
@@ -203,7 +259,10 @@ class LimitMixin(models.Model):
         larger-window limit above that is unreachable and therefore meaningless, so
         the multipliers are bounded by the number of minutes in the window. The
         lower bound ``1`` rejects ``0`` (which would make the derived limit ``0`` and
-        block every request).
+        block every request). For the same reason, a day limit below the hour limit
+        would make the hour limit unreachable, so the daily multiplier is at least the
+        hourly one. These checks see one object only: a value inherited from another
+        object (for example the org's hourly multiplier) is not checked against it.
         """
         super().clean()
         errors: dict[str, str] = {}
@@ -225,68 +284,13 @@ class LimitMixin(models.Model):
             errors["daily_limit_multiplier"] = (
                 "Cannot exceed 24 x hourly_limit_multiplier (a day has 24 hours)."
             )
+        if (
+            self.hourly_limit_multiplier is not None
+            and self.daily_limit_multiplier is not None
+            and self.daily_limit_multiplier < self.hourly_limit_multiplier
+        ):
+            errors["daily_limit_multiplier"] = (
+                "Cannot be less than hourly_limit_multiplier (a day is longer than an hour)."
+            )
         if errors:
             raise ValidationError(errors)
-
-
-class ModelExclusionMixin(models.Model):
-    """
-    An abstract base model providing a model exclusion list.
-    Add Model names to the list to indicate which models should be excluded for the specific object.
-    """
-
-    excluded_models = JSONField(default=list, help_text="Models to exclude from the config.")
-
-    merge_exclusion_lists = BooleanField(
-        default=True,
-        null=False,
-        help_text="When enabled, this object's exclusion list will be combined with the exclusion "
-        "list from its parent in the hierarchy (such as combining a User's and an Org's lists). "
-        "Disable to use only this object's exclusions.",
-    )
-
-    class Meta:
-        abstract = True  # Important: Makes this a mixin, no DB table created
-
-    def add_excluded_model(self, model_name: str) -> None:
-        if model_name not in self.excluded_models:
-            self.excluded_models.append(model_name)
-            self.save(update_fields=["excluded_models"])
-
-    def remove_excluded_model(self, model_name: str) -> None:
-        if model_name in self.excluded_models:
-            self.excluded_models.remove(model_name)
-            self.save(update_fields=["excluded_models"])
-
-
-class MCPServerExclusionMixin(models.Model):
-    """
-    An abstract base model providing an MCP server exclusion list.
-    Add MCP server names to the list to indicate which servers should be excluded.
-    """
-
-    excluded_mcp_servers = JSONField(
-        default=list, help_text="MCP servers to exclude from the config."
-    )
-
-    merge_mcp_server_exclusion_lists = BooleanField(
-        default=True,
-        null=False,
-        help_text="When enabled, this object's MCP server exclusion list will be combined "
-        "with the exclusion list from its parent in the hierarchy "
-        "(such as combining a User's and an Org's lists). "
-        "Disable to use only this object's exclusions.",
-    )
-
-    class Meta:
-        abstract = True  # Important: Makes this a mixin, no DB table created
-
-    def add_excluded_mcp_server(self, server_name: str) -> None:
-        if server_name not in self.excluded_mcp_servers:
-            self.excluded_mcp_servers.append(server_name)
-            self.save(update_fields=["excluded_mcp_servers"])
-
-    def remove_excluded_mcp_server(self, server_name: str) -> None:
-        if server_name in self.excluded_mcp_servers:
-            self.excluded_mcp_servers.remove(server_name)
-            self.save(update_fields=["excluded_mcp_servers"])

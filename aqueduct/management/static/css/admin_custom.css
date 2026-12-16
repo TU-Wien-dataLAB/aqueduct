@@ -4,11 +4,14 @@
     --aqueduct-selected-rgb: 150, 150, 150;
     --body-bg: var(--color-base-200) !important;
     --darkened-bg: var(--color-base-300) !important;
+    --font-family-primary: var(--font-sans) !important;
+    --font-family-monospace: var(--font-mono) !important;
     background-color: var(--color-base-200) !important;
 }
 
 .module h2, .module caption, .inline-group h2 {
     background: var(--color-primary);
+    --header-link-color: var(--color-primary-content);
 }
 
 #nav-sidebar .current-model {
@@ -38,16 +41,8 @@ header * li {
     padding: 0 !important;
 }
 
-header .hidden {
-    display: inline !important;
-}
-
 header * a:link, header * a:visited {
-    color: var(--color-base-content) !important;
-}
-
-header * .ml-4 {
-    margin-left: calc(var(--spacing) * 4) !important;
+    color: var(--color-base-content);
 }
 
 header {
@@ -110,4 +105,31 @@ header * li {
     font-style: italic;
     color: var(--body-quiet-color, #6b7280);
     margin-bottom: 0.25rem;
+}
+
+/* Access rules (models and MCP servers) */
+.aq-access-rules .aq-rules-help {
+    padding: 8px 10px;
+    color: var(--body-quiet-color);
+}
+
+.aq-access-rules td.field-subject .aq-subject-picker {
+    margin-top: 6px;
+}
+
+.aq-access-rules .select2-container {
+    min-width: 20em;
+}
+
+.aq-access-rules tr.aq-everyone-row td {
+    border-top: 2px solid var(--hairline-color);
+}
+
+.aq-subject-rules td.original p {
+    display: none;
+}
+
+.aq-access-rules.inline-group .tabular tr.has_original td,
+.inline-group .tabular .aq-subject-rules tr.has_original td {
+    padding-top: 8px;
 }

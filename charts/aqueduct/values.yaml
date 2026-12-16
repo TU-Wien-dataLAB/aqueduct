@@ -150,6 +150,12 @@ web:
   # Set selectors to app: <release>, component: web to spread only this release.
   topologySpreadConstraints: []
   extraEnv: []
+  # Seconds the web container keeps serving after its pod starts terminating, before daphne gets
+  # SIGTERM. Kubernetes stops the container and removes the pod from the Service endpoints at the
+  # same time, and daphne stops listening at once: until the ingress or gateway has caught up,
+  # requests still routed to the pod fail with 503. 0 disables the hook. Counts against the pod's
+  # termination grace period (30 seconds by default).
+  preStopSleepSeconds: 5
   databasePool:
     minSize: 0
     maxSize: 10
@@ -210,6 +216,25 @@ routerConfig: { }
 
 # MCP configuration
 mcpConfig: { }
+
+# Themes the management UI's Settings page offers beside light and dark, as file name to CSS.
+# See "Custom themes" in docs/deployment.md.
+themes: { }
+#  aqueduct.css: |
+#    [data-theme="aqueduct"] {
+#      color-scheme: light;
+#      --color-primary: #006699;
+#      --radius-box: .25rem;
+#    }
+
+# The built-in themes Settings offers beside light and dark, in order: the Nth light theme sits
+# beside the Nth dark one. null offers all of them, [] none.
+builtinLightThemes: null  # e.g. [wireframe, nord, cupcake, riso, high-contrast-light]
+builtinDarkThemes: null  # e.g. [black, night, synthwave, phosphor, high-contrast-dark]
+
+# The theme of each scheme for people who have not picked one; empty means light or dark.
+defaultLightTheme: ""
+defaultDarkTheme: ""
 
 # Files API configuration (external API for file upload and batch processing)
 filesApi:

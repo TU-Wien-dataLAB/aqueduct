@@ -23,6 +23,16 @@ has_children: true
 Production web replicas remain **1** until two-replica staging validation passes. Staging evidence
 and measurements are currently **pending / not run**; this is not an end-to-end HA or slowdown-fix claim.
 
+### Web pod termination
+
+When a web pod terminates (rolling update, node drain, scale-down), Kubernetes sends SIGTERM to
+the container and removes the pod from the Service endpoints at the same time. daphne stops
+listening immediately, while the ingress controller or gateway may still route to the pod for a
+moment; those requests fail with 503. `web.preStopSleepSeconds` (default `5`) delays SIGTERM so
+the endpoint removal propagates first. Raise it if your load balancer picks up endpoint changes
+slowly; `0` removes the hook. Requests still in flight when daphne stops, such as long streams,
+are interrupted either way.
+
 ## Access key expiration
 
 Set `MAX_ACCESS_KEY_EXPIRATION_DAYS` to a positive integer to limit the expiration
@@ -41,6 +51,107 @@ not `web.extraEnv`, so the migration container receives it too. A restart withou
 running migrations does not update existing keys. Increasing or disabling the limit
 does not restore previously shortened expirations; already-expired keys are never
 reactivated by reconciliation.
+
+## Resource sync
+
+Models and MCP servers are defined in the connection files: the router config
+(`LITELLM_ROUTER_CONFIG_FILE_PATH`) and the MCP config (`MCP_CONFIG_FILE_PATH`).
+Each needs a unique, stable ID, `model_info.id` for a model and `id` for an MCP
+server, and each model is configured once. The ID links the resource to its
+approval and access rules in the database, so keep it when renaming the resource.
+
+`python manage.py sync_resources` links the files to those records. Run it after
+migrations and before serving traffic, and again after changing a connection
+file, since the application reads the files only at startup. The Helm chart's
+migration init containers and the Docker Compose `migrate` service run it for
+you. The sync:
+
+- creates a record for each new resource, **unapproved**: approve it in the
+  [Admin Panel](user-guide/admin.md#model-and-mcp-server-access) before anyone can
+  use it;
+- updates the name of a resource whose ID is unchanged, keeping its approval and
+  rules;
+- marks resources that are no longer configured as missing. They are unavailable
+  but keep their approval and rules, which apply again if the ID returns.
+
+The sync fails, and blocks startup, if a connection file cannot be read or a
+model or MCP server lacks a unique ID. A missing MCP config file means no MCP
+servers are configured, in the sync and at runtime; the sync logs a warning and
+continues.
+
+## Custom themes
+
+On the management UI's Settings page, each person picks a light theme, a dark theme, and
+whether to follow the device or stay light or dark; the sun and moon button switches between
+the two picks. Beside Light and Dark, it offers Wireframe, Nord, Cupcake, Riso and High contrast light as
+light themes and Black, Night, Synthwave, Phosphor and High contrast dark as dark ones, each in the same place
+as its light counterpart, from `management/builtin_themes/`: daisyUI's themes, with
+a calmer primary color in Cupcake, Night and Nord, and calmer colors overall in Synthwave; Riso, a risograph
+print, Phosphor, a green-phosphor terminal, and the two high contrast themes are Aqueduct's own. To offer more, set
+`THEMES_DIR` to a directory of CSS files; in Helm, set `themes` to a map of file name to
+CSS instead. A file named like a built-in theme replaces it. The app reads the files once, so restart it after changing them; Helm
+restarts the web pods when `themes` changes.
+
+When a device asks for more contrast (`prefers-contrast: more`, such as macOS's Increase contrast), the page
+shows `high-contrast-light` or `high-contrast-dark` in place of the theme picked for that scheme, as long as
+that theme is offered. A file of your own named like one of them replaces it here too.
+
+`BUILTIN_LIGHT_THEMES` and `BUILTIN_DARK_THEMES` name the built-in themes Settings offers,
+comma-separated and in order: the Nth light theme sits beside the Nth dark one. Unset, they
+offer all ten in the order above; set to an empty string, none. Light and Dark are always
+offered, and your own themes follow the built-in ones in file name order. In Helm, set
+`builtinLightThemes` and `builtinDarkThemes` to lists.
+
+`DEFAULT_LIGHT_THEME` and `DEFAULT_DARK_THEME` name the theme each scheme shows to people who
+have not picked one, or whose pick is no longer offered: any offered theme of that scheme,
+built-in or your own. Unset, it is Light or Dark. In Helm, set `defaultLightTheme` and
+`defaultDarkTheme`. A theme someone picked stays picked.
+
+A name in these settings that is not an offered theme of the right scheme is ignored and logged
+at `ERROR`.
+
+A file `<id>.css` becomes the theme `<id>`, labelled with its name, capitalized, with `-`
+and `_` read as spaces. The id may hold letters, digits, `-` and `_`, and cannot be `system`, `light` or
+`dark`. The file holds one `[data-theme="<id>"]` rule, without `html` in front, so the
+Settings page can preview it. The rule declares `color-scheme: light` or `dark`, which makes it a light or dark theme;
+it starts from that scheme's variables and sets only the ones it changes:
+
+```css
+[data-theme="aqueduct"] {
+  color-scheme: light;
+  --color-primary: #006699;
+  --color-primary-content: #ffffff;
+  --radius-box: .25rem;
+  --radius-field: .25rem;
+  --aq-btn-radius: .25rem;
+}
+```
+
+A theme may set colors, radii and effects:
+
+- daisyUI's colors: `--color-base-100`, `-200`, `-300` and `--color-base-content`, and
+  `--color-primary`, `secondary`, `accent`, `neutral`, `info`, `success`, `warning` and
+  `error`, each with its `-content` color.
+- Aqueduct's colors: `--aq-muted` for secondary text; `--aq-link`, `--aq-ok`, `--aq-warn`
+  and `--aq-err` for the primary, success, warning and error colors as text, which a theme
+  whose colors are light fills darkens; `--aq-band`, `--aq-band-content`, `--aq-band-muted` and `--aq-band-link` for the
+  footer, and for the charts `--viz-in`, `--viz-track`, `--tok-cached`,
+  `--tok-new` and `--tok-out`.
+- Radii: `--radius-box` for cards, `--radius-field` for inputs and small panels,
+  `--radius-selector` for checkboxes and toggles, and `--aq-btn-radius` for buttons
+  (`9999px` by default, a pill).
+- Effects: daisyUI's `--border` for the width of borders (`1px` by default), and, off by default,
+  `--depth` (`0` or `1`) for shading on buttons and inputs and `--noise` (`0` or `1`) for grain on
+  buttons and badges; and Aqueduct's, also off by default: `--aq-texture`, a background image laid over the whole page, text included, so keep it
+  faint; `--aq-texture-position`, `fixed` to keep the texture on the screen (Phosphor's scanlines) or
+  `absolute` to scroll it with the page (Riso's paper); `--aq-card-shadow`, a `box-shadow` for cards; and `--aq-glow`, a `text-shadow` for all text.
+  Riso and Phosphor use each of them. A theme's file cannot contain `</`, so write `<` in a
+  `data:` URL as `%3C`.
+
+`management/static/css/aqueduct-theme.css` holds the light and dark values. The built-in
+daisyUI themes show how to set Aqueduct's colors from a theme's own, keeping text at 4.5:1
+contrast. A file that
+breaks a rule is left out and logged at `ERROR`. Each choice is kept in the viewer's browser.
 
 ## Database
 
@@ -234,8 +345,8 @@ its queries after about 1 second, and its Redis calls time out after about 1 sec
 
 ### Migration init containers
 
-Every web, worker and Beat pod validates the router configuration and runs Django migrations
-before starting. Pods explicitly use the namespace's `default` ServiceAccount so upgrades clear
+Every web, worker and Beat pod validates the router configuration, runs Django migrations
+and then the [resource sync](#resource-sync) before starting. Pods explicitly use the namespace's `default` ServiceAccount so upgrades clear
 both the old `serviceAccountName` and Kubernetes' deprecated `serviceAccount` alias; they no longer
 need migration-specific Kubernetes API permissions. Verify both live fields before removing the
 old gate ServiceAccount. PostgreSQL migrations use a session advisory lock shared by all Aqueduct pods
@@ -267,6 +378,25 @@ images, or schedule maintenance and stop traffic, producers, workers and Beat fo
 uncertain changes. A lock serializes migrations, not application access. See the
 [rollout guide](horizontal-scaling-rollout.md) for the transition from Job-based releases, cleanup,
 and rollback precautions.
+
+### Model and MCP server access records
+
+> **Old model and MCP server restrictions are removed, and every resource
+> requires admin approval after upgrading.** The per-org, per-team and per-user
+> exclusion lists, their merge switches and the
+> `AQUEDUCT_DEFAULT_MODEL_EXCLUSION_LIST` / `AQUEDUCT_DEFAULT_MCP_SERVER_EXCLUSION_LIST`
+> settings are deleted without migration. After the upgrade no model or MCP
+> server is usable until an admin approves it.
+
+1. Before upgrading, note the existing exclusions you want to keep.
+2. Give every model in the router config an explicit, unique `model_info.id` and
+   every MCP server an `id` (see [Resource sync](#resource-sync)). Merge models
+   that share a `model_name` into one entry. Otherwise the sync fails and pods
+   do not start.
+3. Upgrade. The [resource sync](#resource-sync) imports every model and MCP
+   server as unapproved.
+4. In the Admin Panel, approve the resources and recreate the restrictions as
+   [allow and deny rules](user-guide/admin.md#allow-and-deny-rules).
 
 ### Before upgrading from the Bitnami-backed chart
 

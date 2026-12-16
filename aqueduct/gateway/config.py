@@ -67,17 +67,28 @@ def _build_files_api_client() -> openai.AsyncClient:
     )
 
 
+def _validate_model_ids(model_list: list[dict[str, Any]]) -> None:
+    """Each public model is one entry whose ``model_info.id`` is its stable resource ID."""
+    names: set[Any] = set()
+    ids: set[str] = set()
+    for model in model_list:
+        name = model.get("model_name")
+        if name in names:
+            raise RuntimeError(f"Model '{name}' is configured more than once")
+        names.add(name)
+        model_id = model.get("model_info", {}).get("id")
+        if not isinstance(model_id, str) or not model_id:
+            raise RuntimeError(f"Model '{name}' needs a non-empty string model_info.id")
+        if model_id in ids:
+            raise RuntimeError(f"Duplicate model_info.id '{model_id}' in router config")
+        ids.add(model_id)
+
+
 def _validate_router_config(config: dict[str, Any]) -> None:
-    # RPM belongs to the public model, not to individual SDK deployments.
-    limits: dict[str, int | None] = {}
     for model in config.get("model_list", []):
         rpm = model.get("model_info", {}).get("rpm")
         if rpm is not None and (type(rpm) is not int or rpm <= 0):
             raise RuntimeError("model_info.rpm must be a positive integer")
-        name = model.get("model_name")
-        if name in limits and limits[name] != rpm:
-            raise RuntimeError(f"Conflicting model_info.rpm values for '{name}'")
-        limits[name] = rpm
 
     sections = [config, config.get("default_litellm_params") or {}]
     for model in config.get("model_list", []):
@@ -98,6 +109,8 @@ def _validate_router_config(config: dict[str, Any]) -> None:
                     f"Alias is used by both '{alias_to_model[alias]}' and '{model_name}'."
                 )
             alias_to_model[alias] = model_name
+
+    _validate_model_ids(model_list)
 
 
 @lru_cache(maxsize=1)
@@ -174,6 +187,7 @@ def _evict_closed_loop_clients(
 
 
 class MCPServerConfig(TypedDict):
+    id: str  # stable resource ID linking the server to its approval and access rules
     type: Literal["streamable-http"]  # only support "streamable-http"
     url: str
     description: NotRequired[str]
@@ -205,6 +219,17 @@ def resolve_model(name: str) -> ResolvedModel:
             return ResolvedModel(model_name, name)
 
     return ResolvedModel(None, name)
+
+
+def get_model_resource_id(name: str) -> str | None:
+    """Stable resource ID of the configured model a name, alias or deployment ID resolves to."""
+    public_name = resolve_model(name).accounting_name
+    if public_name is None:
+        return None
+    for model in get_router_config().get("model_list", []):
+        if model.get("model_name") == public_name:
+            return cast("str", model["model_info"]["id"])
+    return None
 
 
 def get_model_request_limit_multiplier(model_name: str) -> float:
@@ -318,12 +343,29 @@ def get_model_supports_response_format(model_name: str) -> bool:
     return True
 
 
+def _validate_mcp_ids(servers: dict[str, Any]) -> None:
+    ids: set[str] = set()
+    for name, server in servers.items():
+        server_id = server.get("id") if isinstance(server, dict) else None
+        if not isinstance(server_id, str) or not server_id:
+            raise RuntimeError(f"MCP server '{name}' needs a non-empty string id")
+        if server_id in ids:
+            raise RuntimeError(f"Duplicate MCP server id '{server_id}' in MCP config")
+        ids.add(server_id)
+
+
 @lru_cache(maxsize=1)
 def get_mcp_config() -> dict[str, MCPServerConfig]:
+    """Configured MCP servers by name; none when the MCP config file does not exist."""
     path = settings.MCP_CONFIG_FILE_PATH
+    if not Path(path).is_file():
+        log.warning("MCP config file %s not found; no MCP servers are configured", path)
+        return {}
     try:
         with Path(path).open() as f:
             data = json.load(f)["mcpServers"]
-            return {server: cast("MCPServerConfig", config) for server, config in data.items()}
-    except (FileNotFoundError, TypeError, json.JSONDecodeError, KeyError):
+            servers = {server: cast("MCPServerConfig", config) for server, config in data.items()}
+    except (FileNotFoundError, TypeError, AttributeError, json.JSONDecodeError, KeyError):
         raise RuntimeError(f"Unable to load MCP config from {path}") from None
+    _validate_mcp_ids(servers)
+    return servers

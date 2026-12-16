@@ -21,6 +21,7 @@ from gateway.decorators.types import AsyncView, ViewResult
 from gateway.model_rate_limiting import check_model_limit
 from gateway.rate_limiting import check_and_reserve
 from gateway.response_error import error_response
+from management.resource_access import model_blocked
 
 if TYPE_CHECKING:
     from management.models import Token
@@ -86,8 +87,9 @@ def token_concurrency_key(token: "Token") -> str:
 
 def token_concurrency_limit(token: "Token") -> int:
     """Returns concurrent requests limit for the token."""
-    if token.concurrent_requests_limit is not None:
-        # Short-circuit if the limit is set on the token to avoid db queries
+    if token.concurrent_requests_limit:
+        # Short-circuit if the limit is set on the token to avoid db queries.
+        # A limit of 0 means the server default, which `get_limits` resolves.
         return token.concurrent_requests_limit
     return token.get_limits().concurrent_requests_limit
 
@@ -145,7 +147,8 @@ class RedisConcurrencyLimiter:
         now = seconds + microseconds / 1_000_000
         async with self.redis.pipeline(transaction=False) as pipe:
             for key in keys:
-                pipe.zcount(key, now, "+inf")
+                # Exclusive: a lease expiring right now is expired, as for acquire and refresh.
+                pipe.zcount(key, f"({now}", "+inf")
             counts: list[int] = await pipe.execute()
         return counts
 
@@ -345,8 +348,8 @@ def check_model_rate_limits(view_func: AsyncView) -> AsyncView:
                 )
             rpm = get_model_rpm(model) if model is not None else None
             if model is not None and rpm is not None:
-                # Excluded tokens must not consume capacity shared by all users.
-                if await sync_to_async(token.model_excluded)(model):
+                # Blocked tokens must not consume capacity shared by all users.
+                if await sync_to_async(model_blocked)(token, model):
                     return error_response("Model not found!", status=404)
                 allowed, retry_after = await sync_to_async(check_model_limit)(model, rpm)
                 if not allowed:

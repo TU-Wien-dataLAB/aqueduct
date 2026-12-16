@@ -32,7 +32,6 @@ class MyConfig(ConfigSnippet):
 """
 
 
-@override_settings(ADMIN_SUPERUSER_EMAILS=[SUPERUSER_EMAIL])
 class SnippetAdminFormTestCase(TestCase):
     def test_valid_code_passes(self):
         form = SnippetAdminForm(
@@ -195,7 +194,6 @@ class SnippetAdminFormTestCase(TestCase):
         self.assertEqual(Snippet.objects.filter(type=SnippetType.PLUGIN, active=True).count(), 2)
 
 
-@override_settings(ADMIN_SUPERUSER_EMAILS=[SUPERUSER_EMAIL])
 class SnippetAdminAuthorizationTestCase(TestCase):
     def setUp(self):
         self.superuser = User.objects.create_superuser(
@@ -227,20 +225,19 @@ class SnippetAdminAuthorizationTestCase(TestCase):
         # Anonymous users are redirected to the login page (or 403), never 200.
         self.assertNotEqual(resp.status_code, 200)
 
-    def test_superuser_not_in_allowlist_forbidden_on_changelist(self):
+    def test_superuser_not_in_allowlist_allowed_on_changelist(self):
+        # Any superuser (regardless of email) may use the snippet admin.
         other = User.objects.create_superuser(
             username="other", email="other@example.com", password="pw"
         )
         self.client.force_login(other)
         resp = self.client.get(self.changelist_url)
-        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.status_code, 200)
 
-    @override_settings(ADMIN_SUPERUSER_EMAILS=["someone-else@example.com"])
-    def test_admin_group_superuser_requires_allowlisted_email(self):
+    def test_admin_group_superuser_can_access_changelist(self):
         # Drive a real OIDC login flow: the active snippet's team_names() surfaces the
         # "admins" group, so ADMIN_GROUP promotes this user to superuser on login.
-        # Being a superuser alone is NOT sufficient — their email must also be on
-        # ADMIN_SUPERUSER_EMAILS to use the snippet admin.
+        # Being a superuser alone is sufficient to use the snippet admin.
         seed_active_config(SNIPPET_ALL_CLAIM_GROUPS)
         user = User.objects.create_user(username="you", email="you@example.com")
         with override_settings(
@@ -254,10 +251,9 @@ class SnippetAdminAuthorizationTestCase(TestCase):
         self.assertTrue(user.is_superuser)  # promoted via admin-group membership
         self.client.force_login(user)
         resp = self.client.get(self.changelist_url)
-        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.status_code, 200)
 
 
-@override_settings(ADMIN_SUPERUSER_EMAILS=[SUPERUSER_EMAIL])
 class SnippetConsoleTestCase(TestCase):
     def setUp(self):
         self.superuser = User.objects.create_superuser(

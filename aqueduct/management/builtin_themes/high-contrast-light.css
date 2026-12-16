@@ -1,0 +1,59 @@
+/* High contrast light: Aqueduct's own, for people who need more contrast. Black text on white, cards the page's white
+   with 2px black borders, dark blue links and fills, and borders on every button, field and table row. The page shows
+   it in place of the picked light theme when the device asks for more contrast (prefers-contrast: more). Text colors
+   reach 10:1 on base-100 and base-200, which are both white; chart bars reach 3:1. */
+[data-theme="high-contrast-light"] {
+  color-scheme: light;
+  --color-base-100: #FFFFFF;
+  --color-base-200: #FFFFFF;
+  --color-base-300: #000000;
+  --color-base-content: #000000;
+  --color-primary: #002A6E;
+  --color-primary-content: #FFFFFF;
+  --color-secondary: #000000;
+  --color-secondary-content: #FFFFFF;
+  --color-accent: #7A0045;
+  --color-accent-content: #FFFFFF;
+  --color-neutral: #000000;
+  --color-neutral-content: #FFFFFF;
+  --color-info: #002A6E;
+  --color-info-content: #FFFFFF;
+  --color-success: #00451B;
+  --color-success-content: #FFFFFF;
+  --color-warning: #FFD34D;
+  --color-warning-content: #000000;
+  --color-error: #7A0000;
+  --color-error-content: #FFFFFF;
+  --aq-muted: #333333;
+  --aq-warn: #5A2E00;
+  --aq-hover: color-mix(in oklab, var(--color-base-content) 8%, transparent);
+  --aq-band: #000000;
+  --aq-band-content: #FFFFFF;
+  --aq-band-muted: #D9D9D9;
+  --aq-band-link: #A8CCFF;
+  --tok-cached: #5A86C8;
+  --tok-new: #1F4FA0;
+  --tok-out: #000000;
+  --viz-in: var(--tok-new);
+  --viz-track: #C4C4C4;
+  --border: 2px;
+  --aq-card-shadow: 0 0 0 var(--border) var(--color-base-300);
+}
+
+/* daisyUI draws the borders of buttons, fields, badges and table rows in faint mixes of the page's colors, and none
+   around a dialog; these draw them in base-300. */
+[data-theme="high-contrast-light"] .btn:not(.btn-ghost, .btn-link, .btn-outline) { --btn-border: var(--color-base-300); }
+[data-theme="high-contrast-light"] :is(.input, .select, .textarea) { --input-color: var(--color-base-300); }
+[data-theme="high-contrast-light"] .badge:not(.badge-outline) { border-color: var(--color-base-300); }
+[data-theme="high-contrast-light"] .table :is(th, td) { border-color: var(--color-base-300); }
+[data-theme="high-contrast-light"] .modal-box { border: var(--border) solid var(--color-base-300); }
+/* Counts beside a button's label (a status tab's total) are faded with opacity-80; here they keep the full color. */
+[data-theme="high-contrast-light"] .btn .opacity-80 { opacity: 1; }
+/* daisyUI fades a disabled button's label to 20%; here it is a gray that reaches 4.5:1 (7.4:1 on the page,
+   5.9:1 on daisyUI's disabled tint), well short of an enabled label, with a border of the same gray. */
+[data-theme="high-contrast-light"] .btn:is(.btn-disabled, :disabled, [disabled], [aria-disabled=true]) { color: #555555; }
+[data-theme="high-contrast-light"] .btn:is(.btn-disabled, :disabled, [disabled], [aria-disabled=true]):not(.btn-ghost, .btn-link) { --btn-border: #555555; }
+/* A button group's choice is filled with the link color, not tinted with it. */
+[data-theme="high-contrast-light"] .join > .btn:is([aria-current], :checked) { --aq-chosen: var(--aq-link); color: var(--color-primary-content); }
+/* A hovered chart column is shaded with base-300, here black; the hover tint keeps its bars readable. */
+[data-theme="high-contrast-light"] .chart-col:hover > .vbar { background: var(--aq-hover); }

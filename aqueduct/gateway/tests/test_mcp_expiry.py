@@ -58,8 +58,8 @@ class MCPExpiryTest(TestCase):
         self.addCleanup(self.set_clock_offset, 0)
         self.enterContext(
             patch(
-                "gateway.views.mcp.get_mcp_config",
-                return_value={"test-server": {"url": self.upstream.url}},
+                "gateway.config.get_mcp_config",
+                return_value={"test-server": {"id": "test-server", "url": self.upstream.url}},
             )
         )
         self.gateway = AsyncClient()

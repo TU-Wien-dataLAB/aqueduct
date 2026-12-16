@@ -150,6 +150,12 @@ web:
   # Set selectors to app: <release>, component: web to spread only this release.
   topologySpreadConstraints: []
   extraEnv: []
+  # Seconds the web container keeps serving after its pod starts terminating, before daphne gets
+  # SIGTERM. Kubernetes stops the container and removes the pod from the Service endpoints at the
+  # same time, and daphne stops listening at once: until the ingress or gateway has caught up,
+  # requests still routed to the pod fail with 503. 0 disables the hook. Counts against the pod's
+  # termination grace period (30 seconds by default).
+  preStopSleepSeconds: 5
   databasePool:
     minSize: 0
     maxSize: 10

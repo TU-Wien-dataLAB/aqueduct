@@ -11,7 +11,11 @@ services:
   migrate:
     build: .
     container_name: django-migrate
-    command: python manage.py migrate
+    # Startup sync links the connection files' models and MCP servers to their access records.
+    command: sh -c 'python manage.py migrate && python manage.py sync_resources'
+    volumes:
+      - ./example_router_config.yaml:/app/example_router_config.yaml
+      - ./test-mcp.json:/app/test-mcp.json
     env_file:
       - .example.env
     depends_on:

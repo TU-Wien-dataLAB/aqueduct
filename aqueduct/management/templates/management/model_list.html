@@ -3,8 +3,13 @@
 
 {% block title %}{% translate "Models" %} · {{ block.super }}{% endblock %}
 {% block heading %}{% translate "Models" %}{% endblock %}
-{% block subheading %}<p class="muted">{% translate "AI models available through the Aqueduct gateway." %}</p>{% endblock %}
+{% block subheading %}<p class="muted">{% translate "AI models available to you through the Aqueduct gateway." %}</p>{% endblock %}
 {% block body %}
+{% if awaiting_approval %}
+    {% blocktranslate count n=awaiting_approval|length asvar heading %}{{ n }} model is waiting for approval{% plural %}{{ n }} models are waiting for approval{% endblocktranslate %}
+    {% url "admin:management_modelresource_changelist" as review_url %}
+    {% include "management/_awaiting_approval.html" with pending=awaiting_approval heading=heading review_url=review_url %}
+{% endif %}
 {% if selected %}
 <div class="flex flex-wrap items-center gap-3">
     <form method="get" role="search" class="max-sm:w-full">
@@ -151,7 +156,7 @@
 <section class="card max-w-2xl bg-base-200">
     <div class="card-body">
         <h2 class="card-title">{% translate "No models available" %}</h2>
-        <p class="muted">{% translate "No models are currently configured. Please check your router configuration file." %}</p>
+        <p class="muted">{% translate "No model is available to you. An admin approves each model and decides who may use it." %}</p>
     </div>
 </section>
 {% endif %}

@@ -18,7 +18,7 @@ from gateway.tests.utils import (
     _read_streaming_response_lines,
 )
 from gateway.tests.utils.base import INTEGRATION_TEST_BACKEND, ChatCompletionsBase
-from management.models import Org, Request
+from management.models import AccessEffect, AccessRule, Org, Request, Resource, ResourceKind
 from mock_api.mock_configs import MockConfig, MockStreamingConfig, convert_to_stream_data
 
 
@@ -654,11 +654,12 @@ class ChatCompletionsIntegrationTest(ChatCompletionsBase):
             f"Model should be {self.model} for streaming timeout, got {req.model}",
         )
 
-    def test_chat_completion_excluded_model(self):
-        org = Org.objects.get(name="E060")
-        org.add_excluded_model(self.model)
-        org.save()
-        assert len(org.excluded_models) == 1
+    def test_chat_completion_denied_model(self):
+        AccessRule.objects.create(
+            resource=Resource.objects.get(kind=ResourceKind.MODEL, name=self.model),
+            effect=AccessEffect.DENY,
+            org=Org.objects.get(name="E060"),
+        )
 
         response = self._send_chat_completion(self.MESSAGES)
 

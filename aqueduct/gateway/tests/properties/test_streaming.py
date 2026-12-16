@@ -2,10 +2,12 @@
 
 1. Every streamed event survives any line splitter: split with `str.splitlines()` (as
    httpx's `iter_lines()` and many hand-written clients do), each `data:` line is still
-   whole JSON, and the client gets back exactly the text the upstream sent.
+   whole JSON, and the client gets back exactly the text the upstream sent, even half
+   an emoji (a lone surrogate).
 """
 
 import json
+import re
 from unittest.mock import AsyncMock, MagicMock
 
 from asgiref.sync import async_to_sync
@@ -19,10 +21,12 @@ from gateway.response_type import RawStreamingResponse
 
 # Any text, with extra weight on the characters str.splitlines() treats as line breaks.
 LINE_BREAKS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
-# Lone surrogates (category Cs) are left out: they are not valid text, and pydantic
-# cannot serialize them at all, with or without ensure_ascii; a separate issue.
-texts = st.text(
-    st.sampled_from(LINE_BREAKS) | st.characters(exclude_categories=["Cs"]), max_size=30
+# Lone surrogates are included: an upstream can send one as a JSON escape ("\ud83d", half
+# an emoji). A high surrogate right before a low one can't arrive that way, because
+# parsing the JSON already joins them into one character.
+SURROGATE_PAIR = re.compile("[\ud800-\udbff][\udc00-\udfff]")
+texts = st.text(st.sampled_from(LINE_BREAKS) | st.characters(), max_size=30).filter(
+    lambda text: not SURROGATE_PAIR.search(text)
 )
 
 
@@ -70,6 +74,8 @@ class StreamedEventProperties(SimpleTestCase):
     @given(st.sampled_from(sorted(MODES)), st.lists(texts, min_size=1, max_size=5))
     # Found by Hypothesis: a raw U+0085 in the JSON split the event for splitlines().
     @example(mode="openai", sent=["\x85"])
+    # Found by Hypothesis: a lone surrogate could not be serialized and ended the stream.
+    @example(mode="openai", sent=["\ud83d"])
     def test_every_event_survives_splitlines(self, mode, sent):
         build, read_text = MODES[mode]
         body = self._stream(mode, [build(text) for text in sent]).decode()

@@ -19,6 +19,7 @@ from litellm.types.utils import (
 from litellm.types.utils import Usage as UsageModel
 from mcp.types import JSONRPCMessage
 from pydantic import BaseModel
+from pydantic_core import PydanticSerializationError
 
 from gateway.rate_limiting import record_token_usage
 from management.models import Request, Usage
@@ -115,6 +116,24 @@ def _apply_transforms(chunk: T, transforms: list[Callable[[T], T]]) -> T:
     return reduce(lambda obj, tr: tr(obj), transforms, chunk)
 
 
+def _dump_chunk(chunk: BaseModel, *, exclude_unset: bool) -> str:
+    """Serialize a stream chunk to JSON that every SSE client reads as one whole line.
+
+    Non-ASCII characters are escaped: raw U+0085, U+2028 and U+2029 are valid in SSE,
+    but clients that split lines with ``str.splitlines()`` or httpx's ``iter_lines()``
+    would cut the event in two. Escaped, the JSON means the same.
+    """
+    try:
+        return chunk.model_dump_json(
+            exclude_none=True, exclude_unset=exclude_unset, ensure_ascii=True
+        )
+    except PydanticSerializationError:
+        # A lone surrogate (e.g. half an emoji, sent by the upstream as the JSON escape
+        # "\ud83d") can't be encoded as UTF-8; json.dumps escapes it as "\ud83d" again.
+        data = chunk.model_dump(exclude_none=True, exclude_unset=exclude_unset, mode="json")
+        return json.dumps(data, separators=(",", ":"))
+
+
 class RawStreamingResponse(StreamingHttpResponse):
     """A wrapper for streaming data that can be turned into a StreamingHttpResponse."""
 
@@ -174,15 +193,10 @@ class RawStreamingResponse(StreamingHttpResponse):
                     chunk_usage = get_token_usage(chunk)
                     if chunk_usage.input_tokens > 0 or chunk_usage.output_tokens > 0:
                         token_usage = chunk_usage
-                    chunk_str = chunk.model_dump_json(
-                        exclude_none=True, exclude_unset=True, ensure_ascii=True
-                    )
+                    chunk_str = _dump_chunk(chunk, exclude_unset=True)
                 else:
-                    chunk_str = chunk.model_dump_json(exclude_none=True, ensure_ascii=True)
+                    chunk_str = _dump_chunk(chunk, exclude_unset=False)
 
-                # ensure_ascii: raw U+0085, U+2028 and U+2029 are valid in SSE, but clients
-                # that split lines with str.splitlines() or httpx's iter_lines() would cut
-                # the event in two. Escaped, the JSON means the same.
                 yield f"data: {chunk_str}\n\n".encode()
 
             if is_openai:

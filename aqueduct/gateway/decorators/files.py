@@ -164,13 +164,32 @@ def rewrite_batch_file_models(content: bytes, allowed_model_ids: set[str], token
     return ("\n".join(rewritten_lines) + "\n").encode("utf-8")
 
 
+PREVIEW_MAX_LINES = 100
+PREVIEW_MAX_LINE_CHARS = 1024
+PREVIEW_MAX_CHARS = 16 * 1024
+PREVIEW_TRUNCATED_MARKER = "… [truncated]"
+
+
+def _truncate(text: str, limit: int) -> str:
+    """Cut ``text`` to at most ``limit`` characters, marking the cut."""
+    if len(text) <= limit:
+        return text
+    return text[: limit - len(PREVIEW_TRUNCATED_MARKER)] + PREVIEW_TRUNCATED_MARKER
+
+
 def extract_preview(content: bytes, num_lines: int = 10) -> str:
-    """Extract first 10 lines from file content for preview."""
+    """Extract first ``num_lines`` lines from file content for preview, size-capped.
+
+    Each line is capped at ``PREVIEW_MAX_LINE_CHARS`` and the whole preview at
+    ``PREVIEW_MAX_CHARS`` so a single large batch line cannot bloat the stored row.
+    ``num_lines`` is clamped to ``PREVIEW_MAX_LINES``.
+    """
     try:
-        lines = content.decode("utf-8").splitlines()[:num_lines]
-        return "\n".join(lines)
+        lines = content.decode("utf-8").splitlines()[: min(num_lines, PREVIEW_MAX_LINES)]
     except UnicodeDecodeError:
         return "[Binary content - no preview available]"
+    capped = [_truncate(line, PREVIEW_MAX_LINE_CHARS) for line in lines]
+    return _truncate("\n".join(capped), PREVIEW_MAX_CHARS)
 
 
 def process_batch_file(view_func: AsyncView) -> AsyncView:

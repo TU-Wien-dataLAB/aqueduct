@@ -141,19 +141,21 @@ class Scope:
 
     @classmethod
     def org(cls, org: Org) -> "Scope":
-        """An org admin's: the org's keys."""
+        """An org admin's: the org's keys, its people's personal keys and its teams' keys."""
         return cls(
-            Q(token__user__profile__org=org) | Q(token__service_account__team__org=org), Q(org=org)
+            Q(token__service_account__isnull=True, token__user__profile__org=org)
+            | Q(token__service_account__team__org=org),
+            Q(org=org),
         )
 
     @classmethod
     def member(cls, profile: UserProfile, teams: QuerySet) -> "Scope":
-        """Anyone else's: their keys, their `teams`' keys, and on raw rows also the requests of
-        their org's keys sent with their email as `user_id`, which the aggregate does not
-        record."""
+        """Anyone else's: their personal keys, their `teams`' keys, and on raw rows also the
+        requests of their org's keys sent with their email as `user_id`, which the aggregate
+        does not record."""
         user = profile.user
         return cls(
-            Q(token__user=user)
+            Q(token__user=user, token__service_account__isnull=True)
             | Q(token__service_account__team__in=teams)
             | (Q(user_id=user.email) & Q(token__user__profile__org=profile.org)),
             Q(user=user, token_kind=TokenKind.PERSONAL) | Q(team__in=teams),

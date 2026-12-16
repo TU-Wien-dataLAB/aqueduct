@@ -11,7 +11,7 @@ from django.contrib.messages import get_messages
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Count, OuterRef, Q, QuerySet, Subquery, Sum
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, Greatest
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
@@ -45,16 +45,18 @@ NEW_KEY_TAG = "token-regenerated-key"
 
 
 def last_used(key: str = "pk") -> Coalesce:
-    """The time of the newest request of the key at `key`: its newest raw row, or once those
-    are deleted, the newest request of its newest day in the daily aggregate. Raw rows are
-    deleted oldest first and only of rolled-up days, so any raw row left is the newest. Each
-    side is one step into an index per key, (token, timestamp) and (token, day), where Max over
-    a join reads every request of every key."""
+    """The time of the newest request of the key at `key`: the later of its newest raw row and
+    the newest request of its newest day in the daily aggregate. Mostly that is the raw row,
+    since raw rows are deleted oldest first; but only those of rolled-up days are deleted, so
+    while the rollup of a day failed, its rows outlive those of the days after it. Each side is
+    one step into an index per key, (token, timestamp) and (token, day), where Max over a join
+    reads every request of every key."""
     newest = Request.objects.filter(token=OuterRef(key)).order_by("-timestamp")
     newest_day = DailyUsage.objects.filter(token=OuterRef(key)).order_by("-day", "-last_request_at")
-    return Coalesce(
-        Subquery(newest.values("timestamp")[:1]), Subquery(newest_day.values("last_request_at")[:1])
-    )
+    raw = Subquery(newest.values("timestamp")[:1])
+    daily = Subquery(newest_day.values("last_request_at")[:1])
+    # Without a row on one side, Greatest is NULL on some databases and the other on others.
+    return Coalesce(Greatest(raw, daily), raw, daily)
 
 
 def add_week(tokens: Iterable[Token]) -> None:

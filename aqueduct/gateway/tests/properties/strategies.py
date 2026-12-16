@@ -4,6 +4,7 @@ A strategy generates test inputs. Each one here describes a kind of value the ga
 handles, so tests across apps draw from the same definitions.
 """
 
+from datetime import UTC, date, datetime, time
 from types import SimpleNamespace
 from typing import Any
 
@@ -77,3 +78,48 @@ def limiters(draw: st.DrawFn, name: str = "limiter") -> Any:
         hourly_limit_multiplier=draw(hourly_multipliers),
         daily_limit_multiplier=draw(daily_multipliers),
     )
+
+
+# Moments for the usage rollup and reports, which cut time into UTC days and months: any
+# time, but often right at a cut (midnight, the end of the rollup's two hours of grace)
+# and around the ends of months, years and leap days.
+times_of_day = st.sampled_from([time.min, time.max, time(1, 59, 59, 999999), time(2)]) | st.times()
+calendar_days = st.sampled_from(
+    [date(2024, 1, 1), date(2024, 2, 29), date(2024, 3, 2), date(2024, 12, 31), date(2025, 1, 3)]
+) | st.dates(date(2023, 6, 1), date(2029, 6, 1))
+utc_moments = st.builds(
+    lambda day, at: datetime.combine(day, at, tzinfo=UTC), calendar_days, times_of_day
+)
+
+# What a finished request leaves in its `Request` row. A request that is still running, or
+# died, has no status code and no response time.
+status_codes = (
+    st.none()
+    | st.sampled_from([200, 302, 399, 400, 404, 428, 429, 430, 499, 500, 503])
+    | st.integers(min_value=0, max_value=999)
+)
+request_figures = st.fixed_dictionaries(
+    {
+        "status_code": status_codes,
+        "input_tokens": token_counts,
+        "cached_input_tokens": token_counts,
+        "output_tokens": token_counts,
+        "reasoning_tokens": token_counts,
+        "response_time_ms": st.none() | token_counts,
+    }
+)
+
+
+@st.composite
+def sent_requests(
+    draw: st.DrawFn, keys: list[str], models: list[str], days_back: int
+) -> dict[str, Any]:
+    """A request sent with one of `keys` to one of `models`, `days_ago` (at most
+    `days_back`) UTC days before a day that the test picks, at the time of day `at`."""
+    return {
+        "key": draw(st.sampled_from(keys)),
+        "model": draw(st.sampled_from(models)),
+        "days_ago": draw(st.integers(min_value=0, max_value=days_back)),
+        "at": draw(times_of_day),
+        **draw(request_figures),
+    }

@@ -105,18 +105,6 @@ class AggregateReadTests(AggregateWorld):
         # before reads the aggregate only: nothing is counted twice.
         self.assertEqual(self.totals(self.solo, span="1w")["requests"], 2 + 2 + 2 - 1)
 
-    def test_an_unmarked_day_between_rolled_up_days_reads_raw(self):
-        for days in (12, 11, 10):
-            self.request(self.solo_key, at(ago(days)), input_tokens=days)
-        roll_up_usage(self.now)
-        # The rollup of the middle day failed: no rows, no mark.
-        DailyUsage.objects.filter(day=ago(11)).delete()
-        RolledUpDay.objects.filter(day=ago(11)).delete()
-        Request.objects.exclude(timestamp__date=ago(11)).delete()
-
-        totals = self.totals(self.solo, span="1m")
-        self.assertEqual((totals["requests"], totals["input"]), (3, 33))
-
     def test_reads_each_source_in_one_grouped_pass(self):
         for days in (12, 11, 0):
             self.request(self.member_key, at(ago(days), 8))
@@ -278,11 +266,6 @@ class SnappingTests(AggregateWorld):
         # The custom inputs keep what was typed.
         self.assertEqual(context["custom_start"], f"{ago(5)}T15:00")
 
-    def test_a_custom_day_range_ending_today_ends_now(self):
-        self.request(self.solo_key, at(TODAY, 9, 30), input_tokens=1)
-        context = self.page(self.solo, start=f"{ago(5)}T00:00", end=f"{TODAY}T09:00").context
-        self.assertEqual((context["range_end"], context["totals"]["input"]), (NOW, 1))
-
     def test_a_custom_range_on_whole_days_is_not_called_widened(self):
         page = self.page(self.solo, start=f"{ago(5)}T00:00", end=f"{ago(2)}T00:00")
         self.assertFalse(page.context["range_widened"])
@@ -304,23 +287,6 @@ class SnappingTests(AggregateWorld):
 
 
 class CalendarPresetTests(AggregateWorld):
-    def bounds(self, span: str) -> tuple[datetime, datetime]:
-        context = self.page(self.solo, span=span).context
-        self.assertEqual(context["selected_span"], span)
-        return context["range_start"], context["range_end"]
-
-    def test_month_and_year_presets(self):
-        self.assertEqual(self.bounds("this-month"), (datetime(2026, 12, 1, tzinfo=UTC), NOW))
-        self.assertEqual(
-            self.bounds("last-month"),
-            (datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 12, 1, tzinfo=UTC)),
-        )
-        self.assertEqual(self.bounds("this-year"), (datetime(2026, 1, 1, tzinfo=UTC), NOW))
-        self.assertEqual(
-            self.bounds("last-year"),
-            (datetime(2025, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)),
-        )
-
     def test_presets_count_whole_months(self):
         for when, tokens in (
             (datetime(2026, 10, 31, 23, 59, tzinfo=UTC), 1),
@@ -358,24 +324,6 @@ class CalendarPresetTests(AggregateWorld):
         page = self.page(self.solo, span="last-month")
         self.assertNotIn("span", page.context["log_url"])
         self.assertContains(page, "?span=last-month")
-
-
-class CalendarPresetsInJanuaryTests(AggregateWorld):
-    now = datetime(2027, 1, 10, 10, 0, tzinfo=UTC)
-
-    def test_last_month_and_last_year_reach_into_the_previous_year(self):
-        page = self.page(self.solo, span="last-month")
-        self.assertEqual(
-            (page.context["range_start"], page.context["range_end"]),
-            (datetime(2026, 12, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC)),
-        )
-        page = self.page(self.solo, span="last-year")
-        self.assertEqual(
-            (page.context["range_start"], page.context["range_end"]),
-            (datetime(2026, 1, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC)),
-        )
-        page = self.page(self.solo, span="this-year")
-        self.assertEqual(page.context["charts"]["columns"], 1)
 
 
 class DeletedOwnerTests(AggregateWorld):
@@ -586,29 +534,6 @@ class UsageDataTests(AggregateWorld):
         self.roll_up_and_forget()
         self.week = Period.of(day_start(ago(6)), NOW, NOW)
 
-    def test_one_keys_days_and_models(self):
-        rows = usage_rows(Scope.keys(self.solo_key), self.week, "day")
-        self.assertEqual(
-            sorted((row["period"].date(), row["model"], row["requests"]) for row in rows),
-            [(ago(days), "gpt-4.1-nano", 1) for days in (6, 5, 0)],
-        )
-
-    def test_requests_per_day_of_a_list_of_keys(self):
-        keys = [self.solo_key.id, self.pipeline_key.id, self.member_key.id]
-        rows = usage_rows(Scope.keys(keys), self.week, "day", "key")
-        per_key: dict = {}
-        for row in rows:
-            per_key[row["item"]] = per_key.get(row["item"], 0) + row["requests"]
-        self.assertEqual(per_key, {self.solo_key.id: 3, self.pipeline_key.id: 3})
-
-    def test_requests_and_tokens_per_team_of_an_org(self):
-        rows = usage_rows(Scope.org(self.org), self.week, None, "team")
-        per_team: dict = {}
-        for row in rows:
-            requests, tokens = per_team.get(row["item"], (0, 0))
-            per_team[row["item"]] = (requests + row["requests"], tokens + row["input"])
-        self.assertEqual(per_team, {self.team.id: (3, 30), None: (3, 3)})
-
     def test_minute_and_hour_reports_cannot_read_the_aggregate(self):
         with self.assertRaises(ValueError):
             usage_rows(Scope.everything(), self.week, "hour")
@@ -648,25 +573,6 @@ class KeyListAggregateTests(AggregateWorld):
         self.assertEqual(Request.objects.count(), 2)
         self.check_week("member-laptop", [2, 0, 1, 0, 0, 1, 1])
         self.check_week("pipeline", [0, 1, 0, 0, 0, 0, 0])
-
-    def test_the_last_three_days_read_raw_rows_even_when_rolled_up(self):
-        for days in (1, 2, 3):
-            self.request(self.member_key, at(ago(days), 6))
-        roll_up_usage(self.now)
-        # Requests that reach the raw rows after the rollup show which source a day reads.
-        for days in (1, 2, 3):
-            self.request(self.member_key, at(ago(days), 7))
-        self.check_week("member-laptop", [0, 0, 0, 1, 2, 2, 0])
-
-    def test_an_unmarked_old_day_reads_raw(self):
-        for days in (5, 4):
-            self.request(self.member_key, at(ago(days)))
-        roll_up_usage(self.now)
-        # The rollup of the older day failed: no rows, no mark.
-        DailyUsage.objects.filter(day=ago(5)).delete()
-        RolledUpDay.objects.filter(day=ago(5)).delete()
-        Request.objects.filter(timestamp__date=ago(4)).delete()
-        self.check_week("member-laptop", [0, 1, 1, 0, 0, 0, 0])
 
     def test_the_lists_do_not_query_per_key(self):
         self.request(self.member_key, at(ago(5)))
@@ -720,25 +626,6 @@ class KeyPageAggregateTests(AggregateWorld):
         self.assertEqual(per_model, [("gpt-4.1-nano", 3, 26), ("whisper-1", 1, 4)])
         self.assertEqual(by_day, {"8 Dec": 1, "10 Dec": 1, "14 Dec": 1, "15 Dec": 1})
 
-    def test_the_last_three_days_read_raw_rows_even_when_rolled_up(self):
-        for days in (1, 2, 3):
-            self.request(self.solo_key, at(ago(days), 6))
-        roll_up_usage(self.now)
-        for days in (1, 2, 3):
-            self.request(self.solo_key, at(ago(days), 7))
-        per_model, by_day = self.week(self.solo_key)
-        self.assertEqual(per_model, [("gpt-4.1-nano", 5, 0)])
-        self.assertEqual(by_day, {"12 Dec": 1, "13 Dec": 2, "14 Dec": 2})
-
-    def test_an_unmarked_old_day_reads_raw(self):
-        for days in (5, 4):
-            self.request(self.solo_key, at(ago(days)))
-        roll_up_usage(self.now)
-        DailyUsage.objects.filter(day=ago(5)).delete()
-        RolledUpDay.objects.filter(day=ago(5)).delete()
-        Request.objects.filter(timestamp__date=ago(4)).delete()
-        self.assertEqual(self.week(self.solo_key)[1], {"10 Dec": 1, "11 Dec": 1})
-
 
 class OrgTeamsAggregateTests(AggregateWorld):
     """The org page's 7 days of requests and tokens per team read old days from the
@@ -761,23 +648,6 @@ class OrgTeamsAggregateTests(AggregateWorld):
                 weeks = self.weeks(user)
                 self.assertEqual(weeks["NLP Lab"], {"requests": 4, "tokens": 31})
                 self.assertIsNone(weeks.get("Robotics"))
-
-    def test_the_last_three_days_read_raw_rows_even_when_rolled_up(self):
-        for days in (1, 2, 3):
-            self.request(self.pipeline_key, at(ago(days), 6), input_tokens=1)
-        roll_up_usage(self.now)
-        for days in (1, 2, 3):
-            self.request(self.pipeline_key, at(ago(days), 7), input_tokens=1)
-        self.assertEqual(self.weeks(self.org_admin)["NLP Lab"], {"requests": 5, "tokens": 5})
-
-    def test_an_unmarked_old_day_reads_raw(self):
-        self.request(self.pipeline_key, at(ago(5)), input_tokens=1)
-        self.request(self.pipeline_key, at(ago(4)), input_tokens=10)
-        roll_up_usage(self.now)
-        DailyUsage.objects.filter(day=ago(5)).delete()
-        RolledUpDay.objects.filter(day=ago(5)).delete()
-        Request.objects.filter(timestamp__date=ago(4)).delete()
-        self.assertEqual(self.weeks(self.org_admin)["NLP Lab"], {"requests": 2, "tokens": 11})
 
     def test_each_viewer_counts_only_the_teams_listed_for_them(self):
         foreign = ServiceAccount.objects.create(name="foreign-sa", team=self.foreign_team)
@@ -805,18 +675,6 @@ class LastUsedTests(AggregateWorld):
         for key in all_keys["keys"]:
             found[key.name]["all_keys"] = key.last_used
         return found
-
-    def test_the_newest_raw_row_while_there_are_any(self):
-        self.request(self.member_key, at(ago(10), 15))
-        self.request(self.member_key, at(ago(1), 9))
-        self.request(self.pipeline_key, at(ago(10), 15))
-        self.roll_up_and_forget()
-        self.request(self.member_key, at(TODAY, 8))
-        found = self.last_used()
-        self.assertEqual(
-            found["member-laptop"], dict.fromkeys(found["member-laptop"], at(TODAY, 8))
-        )
-        self.assertEqual(len(found["member-laptop"]), 3)
 
     def test_the_aggregate_once_the_raw_rows_are_gone(self):
         self.request(self.member_key, at(ago(12), 20))

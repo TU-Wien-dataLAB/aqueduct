@@ -15,7 +15,7 @@ nav_order: 9
 
 ---
 
-The MCP Servers page displays a list of Model Context Protocol (MCP) servers available in Aqueduct. MCP servers provide tools and capabilities that can be accessed through the Model Context Protocol.
+The MCP Servers page displays a list of Model Context Protocol (MCP) servers available to you in Aqueduct, based on the access rules for you and your org. MCP servers provide tools and capabilities that can be accessed through the Model Context Protocol.
 
 ![MCP Servers Page](../assets/user_guide/mcp_servers.png)
 

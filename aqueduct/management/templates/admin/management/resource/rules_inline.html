@@ -1,0 +1,87 @@
+{% load i18n admin_urls static admin_modify %}
+{% comment %}
+Django's tabular inline, reshaped for access rules: one "Applies to" column holding the
+subject type and the picker of that type (js/admin_access_rules.js shows it), rows in the
+order access checks reach them, and the resource's * rule as the last row.
+{% endcomment %}
+{% with prefix=inline_admin_formset.formset.prefix editable=inline_admin_formset.has_change_permission %}
+<div class="js-inline-admin-formset inline-group aq-access-rules" id="{{ prefix }}-group"
+     data-inline-type="tabular"
+     data-inline-formset="{{ inline_admin_formset.inline_formset_data }}">
+  <div class="tabular inline-related last-related">
+{{ inline_admin_formset.formset.management_form }}
+<fieldset class="module {{ inline_admin_formset.classes }}" aria-labelledby="{{ prefix }}-heading">
+  <h2 id="{{ prefix }}-heading" class="inline-heading">{{ inline_admin_formset.opts.verbose_name_plural|capfirst }}</h2>
+  <p class="aq-rules-help">
+    Checked top to bottom: the first rule that matches decides. Personal tokens check
+    token &rarr; user &rarr; org, service-account tokens check token &rarr; team &rarr; org,
+    and the website's Models and MCP Servers pages check user &rarr; org.
+    Unapproved resources and resources missing from the connection files are blocked whatever the rules say.
+  </p>
+  {{ inline_admin_formset.formset.non_form_errors }}
+  <div class="wrapper">
+    <table>
+     <thead><tr>
+       <th class="original"></th>
+       <th class="column-subject required">Applies to</th>
+       <th class="column-effect required">Effect</th>
+       <th>{% if inline_admin_formset.formset.can_delete and inline_admin_formset.has_delete_permission %}{% translate "Delete?" %}{% endif %}</th>
+     </tr></thead>
+
+     <tbody>
+     {% for inline_admin_form in inline_admin_formset %}
+       {% with form=inline_admin_form.form rule=inline_admin_form.original %}
+        {% if form.non_field_errors %}
+        <tr class="row-form-errors"><td colspan="4">{{ form.non_field_errors }}</td></tr>
+        {% endif %}
+        <tr class="form-row{% if rule %} has_original{% endif %}{% if forloop.last and inline_admin_formset.has_add_permission %} empty-form{% endif %}"
+            id="{{ prefix }}-{% if forloop.last and inline_admin_formset.has_add_permission %}empty{% else %}{{ forloop.counter0 }}{% endif %}">
+        <td class="original">
+          {% if inline_admin_form.needs_explicit_pk_field %}{{ inline_admin_form.pk_field.field }}{% endif %}
+          {% if inline_admin_form.fk_field %}{{ inline_admin_form.fk_field.field }}{% endif %}
+        </td>
+        {% if rule and not editable %}
+        <td class="field-subject"><p>{{ rule.subject_label|capfirst }}</p></td>
+        <td class="field-effect"><p>{{ rule.get_effect_display }}</p></td>
+        {% else %}
+        <td class="field-subject">
+          {{ form.subject_type.errors.as_ul }}
+          {{ form.subject_type }}
+          {% for fieldset in inline_admin_form %}{% for line in fieldset %}{% for field in line %}
+            {% if field.field.name != "subject_type" and field.field.name != "effect" %}
+            <div class="aq-subject-picker" data-subject="{{ field.field.name }}"{% if form.subject_type.value != field.field.name %} hidden{% endif %}>
+              {{ field.field.errors.as_ul }}
+              {{ field.field }}
+            </div>
+            {% endif %}
+          {% endfor %}{% endfor %}{% endfor %}
+        </td>
+        <td class="field-effect">
+          {{ form.effect.errors.as_ul }}
+          {{ form.effect }}
+        </td>
+        {% endif %}
+        <td class="delete">{% if inline_admin_formset.formset.can_delete and inline_admin_formset.has_delete_permission and rule %}{{ inline_admin_form.deletion_field.field }}{% endif %}</td>
+        </tr>
+       {% endwith %}
+     {% endfor %}
+        <tr class="aq-everyone-row">
+          <td class="original"></td>
+          <td class="field-subject"><strong>Everyone (*)</strong><p class="help">When no rule above matches.</p></td>
+          <td class="field-effect">
+            {% if adminform.form.fields.default_effect %}
+              {{ adminform.form.default_effect.errors.as_ul }}
+              {{ adminform.form.default_effect }}
+            {% else %}
+              <p>{{ original.get_default_effect_display }}</p>
+            {% endif %}
+          </td>
+          <td></td>
+        </tr>
+     </tbody>
+    </table>
+  </div>
+</fieldset>
+  </div>
+</div>
+{% endwith %}

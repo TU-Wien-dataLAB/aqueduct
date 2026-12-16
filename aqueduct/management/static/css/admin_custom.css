@@ -106,3 +106,30 @@ header * li {
     color: var(--body-quiet-color, #6b7280);
     margin-bottom: 0.25rem;
 }
+
+/* Access rules (models and MCP servers) */
+.aq-access-rules .aq-rules-help {
+    padding: 8px 10px;
+    color: var(--body-quiet-color);
+}
+
+.aq-access-rules td.field-subject .aq-subject-picker {
+    margin-top: 6px;
+}
+
+.aq-access-rules .select2-container {
+    min-width: 20em;
+}
+
+.aq-access-rules tr.aq-everyone-row td {
+    border-top: 2px solid var(--hairline-color);
+}
+
+.aq-subject-rules td.original p {
+    display: none;
+}
+
+.aq-access-rules.inline-group .tabular tr.has_original td,
+.inline-group .tabular .aq-subject-rules tr.has_original td {
+    padding-top: 8px;
+}

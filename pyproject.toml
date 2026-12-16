@@ -1,6 +1,6 @@
 [project]
 name = "aqueduct"
-version = "0.3.0"
+version = "0.3.1"
 description = "A simple yet fully-featured AI gateway built on top of the LiteLLM Router SDK with MCP server support."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -20,6 +20,7 @@ dependencies = [
     "mozilla-django-oidc>=4.0.1",
     "openai==3.26.0",
     "prometheus-client>=0.26.0",
+    "pydantic>=2.12",
     "whitenoise>=6.9.0",
 ]
 
@@ -35,6 +36,7 @@ dev = [
     "django-stubs[compatible-mypy]==5.2.9",
     "fakeredis[lua]>=2.40.0",
     "fastapi>=0.115.12",
+    "hypothesis>=6.174.1",
     "mypy==1.19.1",
     "pre-commit>=4.2.0",
     "ruff==0.17.3",

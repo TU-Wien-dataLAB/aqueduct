@@ -8,13 +8,16 @@ from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import models, transaction
 from django.db.models import Q, QuerySet
 
-from management.models.mixins import LimitMixin, MCPServerExclusionMixin, ModelExclusionMixin
+from management.models.mixins import LimitMixin
 from management.models.org import Org
 from management.models.service_account import ServiceAccount
 from management.models.team import Team
 
 if TYPE_CHECKING:
+    from django.contrib.auth.models import AbstractBaseUser
+
     from management.models import Request, Token
+    from management.models.resource import RuleSubject, SubjectField
 
 log = logging.getLogger("aqueduct")
 
@@ -25,7 +28,7 @@ class UserGroup(models.TextChoices):
     USER = "user", "User"
 
 
-class UserProfile(LimitMixin, ModelExclusionMixin, MCPServerExclusionMixin, models.Model):
+class UserProfile(LimitMixin, models.Model):
     """
     Holds additional information related to the built-in Django User model.
     Each Django User should have one corresponding UserProfile.
@@ -139,6 +142,17 @@ class UserProfile(LimitMixin, ModelExclusionMixin, MCPServerExclusionMixin, mode
                         f"the profile's organization '{self.org.name}'."
                     )
             # No need for the try/except ValueError, as self.pk ensures the instance is saved.
+
+    @staticmethod
+    def rule_subjects_of(user: "AbstractBaseUser") -> list[tuple["SubjectField", "RuleSubject"]]:
+        """The rule subjects that apply to the user with the AccessRule field naming each,
+        most specific first:
+        user -> org. A user without a profile has no org."""
+        try:
+            org: Org = user.profile.org  # type: ignore[attr-defined]
+        except ObjectDoesNotExist:
+            return [("user", user)]
+        return [("user", user), ("org", org)]
 
     def is_admin(self) -> bool:
         """A platform admin: the global `admin` group."""

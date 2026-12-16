@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('management', '0014_org_concurrent_requests_limit_and_more'),
+        ('management', '0015_resource_access_rules'),
     ]
 
     operations = [

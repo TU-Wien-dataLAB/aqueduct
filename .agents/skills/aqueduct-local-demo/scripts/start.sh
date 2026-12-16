@@ -59,6 +59,8 @@ sed \
 echo "Preparing the local database..."
 cd "$DJANGO_ROOT"
 uv run --frozen python manage.py migrate --noinput --verbosity 0
+# New models and MCP servers stay hidden until approved in the Django admin.
+uv run --frozen python manage.py sync_resources
 
 # Also writes the Dex users and the Dex login page with one button per user.
 USERS="$(DEX_CONFIG="$DEX_CONFIG" DEX_PAGE="$DEX_PAGE" \

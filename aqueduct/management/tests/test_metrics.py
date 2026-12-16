@@ -137,7 +137,6 @@ class MetricsEndpointTests(GatewayIntegrationTestCase):
         inflight = self.scrape_ok().samples("aqueduct_inflight_requests")
 
         self.assertEqual(inflight[("gpt-4.1-nano",)], 2)
-        # A configured model with no leases is reported as idle, not omitted.
         self.assertEqual(inflight[("LiquidAI/d1-3B",)], 0)
         self.assertNotIn(("main",), inflight)
 
@@ -175,9 +174,11 @@ class MetricsEndpointTests(GatewayIntegrationTestCase):
     def test_concurrency_limit_from_router_config_then_settings_default(self):
         config = {
             "model_list": [
-                {"model_name": "limited", "model_info": {"max_parallel_requests": 3}},
-                {"model_name": "limited", "model_info": {"id": "limited-2"}},
-                {"model_name": "default", "model_info": {"aliases": ["alias"]}},
+                {
+                    "model_name": "limited",
+                    "model_info": {"id": "limited", "max_parallel_requests": 3},
+                },
+                {"model_name": "default", "model_info": {"id": "default", "aliases": ["alias"]}},
             ]
         }
         with tempfile.TemporaryDirectory() as directory:

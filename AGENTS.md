@@ -12,10 +12,12 @@
 ## Seeding Dev Data
 - Use `cd aqueduct && uv run python manage.py shell` to insert records via the Django ORM (e.g. `Model.objects.bulk_create(...)`)
 - Inserted data must satisfy the same constraints the views enforce: for example, `Request.model` values must appear in `model_list` of the router config referenced by `LITELLM_ROUTER_CONFIG_FILE_PATH` (check `.env`), and FK-based org/team/token scoping must match the viewer's permissions
+- Models and MCP servers are usable and listed only with an approved `Resource` record: run `manage.py sync_resources`, then approve them in the admin or with `Resource.objects.update(approved=True)`
 
 ## Build/Lint/Test Commands
 - **Run tests**: `cd aqueduct && uv run python manage.py test` or `cd aqueduct && uv run python manage.py test <app_name>.tests.<TestClass>` (run full suite before finishing major/cross-cutting work)
 - **Run single test**: `cd aqueduct && uv run python manage.py test <app_name>.tests.<TestClass>.test_method` (prefer targeted tests during active development)
+- **Property tests**: Hypothesis tests live in `<app>/tests/properties/`, are tagged `property`, and list the guarantees they check in their module docstrings (shared strategies: `gateway/tests/properties/strategies.py`). CI runs them in their own job: `cd aqueduct && uv run python manage.py test gateway management --tag property`; set `HYPOTHESIS_PROFILE=dev|ci|thorough` for more or fewer examples
 - **Lint**: `uv run pre-commit run --all-files`
 - **Type check**: `cd aqueduct && uv run mypy`
 - **Format**: No auto-formatting configured, follow existing style

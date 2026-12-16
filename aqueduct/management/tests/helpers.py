@@ -1,9 +1,13 @@
+from io import StringIO
+
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 
 from gateway.tests.utils.base import ROUTER_CONFIG_PATH
 from management.models import (
     Org,
+    Resource,
     ServiceAccount,
     Snippet,
     SnippetType,
@@ -28,6 +32,12 @@ def make_token(user, name: str, **kwargs) -> Token:
     token._set_new_key()
     token.save()
     return token
+
+
+def approve_configured_resources() -> None:
+    """Sync the connection files' models and MCP servers and approve them all."""
+    call_command("sync_resources", stdout=StringIO(), stderr=StringIO())
+    Resource.objects.update(approved=True)
 
 
 def join(user, team: Team, is_admin: bool = False) -> None:

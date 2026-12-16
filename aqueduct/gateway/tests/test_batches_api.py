@@ -1,4 +1,5 @@
 import json
+from contextlib import ExitStack
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -278,24 +279,44 @@ class TestBatchesAPI(GatewayBatchesTestCase):
         )
         self.assertEqual(again.status_code, 200)
 
-    def test_cancelling_batches_do_not_count_toward_limit(self):
-        """Batches stuck in 'cancelling' upstream don't lock the user out (#271)."""
-        file_id = self._create_jsonl_file(name="limit")
+    def _upstream_statuses(self, statuses: dict[str, str]) -> ExitStack:
+        """Make upstream report `statuses` ({batch_id: status}) when batches are reloaded."""
+        stack = ExitStack()
+        for batch_id, status in statuses.items():
+            remote = {
+                "id": batch_id,
+                "object": "batch",
+                "endpoint": "/v1/chat/completions",
+                "input_file_id": "file-123456789",
+                "completion_window": "24h",
+                "status": status,
+                "created_at": 1773058900,
+            }
+            stack.enter_context(
+                self.mock_server.patch_external_api(
+                    f"batches/{batch_id}", MockConfig(response_data=remote)
+                )
+            )
+        return stack
+
+    def _create_batches(self, file_id: str, status: str, count: int, prefix: str) -> list[str]:
         token = Token.objects.get(pk=1)
-        BatchModel.objects.bulk_create(
+        batches = BatchModel.objects.bulk_create(
             BatchModel(
                 completion_window="24h",
                 created_at=1773058900,
                 endpoint=self.url_chat,
-                id=f"batch-stuck-{i}",
+                id=f"{prefix}-{i}",
                 input_file_id=file_id,
-                status=BatchStatus.CANCELLING,
+                status=status,
                 token=token,
             )
-            for i in range(settings.MAX_USER_BATCHES)
+            for i in range(count)
         )
+        return [b.id for b in batches]
 
-        resp = self.client.post(
+    def _post_batch(self, file_id: str):
+        return self.client.post(
             "/batches",
             data=json.dumps(
                 {"input_file_id": file_id, "completion_window": "24h", "endpoint": self.url_chat}
@@ -303,6 +324,48 @@ class TestBatchesAPI(GatewayBatchesTestCase):
             headers=self.headers,
             content_type="application/json",
         )
+
+    def test_cancelling_batches_have_their_own_limit(self):
+        """Batches stuck in 'cancelling' are capped separately from running ones (#271)."""
+        file_id = self._create_jsonl_file(name="limit")
+        stuck = self._create_batches(
+            file_id, BatchStatus.CANCELLING, settings.MAX_USER_BATCHES, "batch-stuck"
+        )
+
+        with self._upstream_statuses(dict.fromkeys(stuck, "cancelling")):
+            resp = self._post_batch(file_id)
+
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(
+            resp.json()["error"]["message"],
+            f"Cancelling batch limit reached ({settings.MAX_USER_BATCHES})",
+        )
+
+    def test_cancelling_batches_do_not_take_running_slots(self):
+        """Cancelling batches below their own limit don't block a new batch."""
+        file_id = self._create_jsonl_file(name="limit")
+        self._create_batches(
+            file_id, BatchStatus.IN_PROGRESS, settings.MAX_USER_BATCHES - 1, "batch-running"
+        )
+        self._create_batches(
+            file_id, BatchStatus.CANCELLING, settings.MAX_USER_BATCHES - 1, "batch-stuck"
+        )
+
+        resp = self._post_batch(file_id)
+
+        self.assertEqual(resp.status_code, 200, resp.json())
+
+    def test_batch_cancelled_upstream_frees_its_cancelling_slot(self):
+        """At the cancelling limit, a batch that finished cancelling upstream doesn't count."""
+        file_id = self._create_jsonl_file(name="limit")
+        stuck = self._create_batches(
+            file_id, BatchStatus.CANCELLING, settings.MAX_USER_BATCHES, "batch-stuck"
+        )
+        statuses = dict.fromkeys(stuck, "cancelling")
+        statuses[stuck[0]] = "cancelled"
+
+        with self._upstream_statuses(statuses):
+            resp = self._post_batch(file_id)
 
         self.assertEqual(resp.status_code, 200, resp.json())
 

@@ -4,6 +4,7 @@ from typing import Any
 import openai.types
 from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
+from django.db.models import QuerySet
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods, require_POST
@@ -32,8 +33,27 @@ LIMITED_STATUSES = (BatchStatus.VALIDATING, BatchStatus.IN_PROGRESS)
 """Statuses of a batch that count toward MAX_USER_BATCHES / MAX_TEAM_BATCHES.
 
 Not 'cancelling': an upstream that loses a running batch (e.g. OGX after a hard restart)
-leaves it 'cancelling' forever, which would lock the user out (#271).
+leaves it 'cancelling' forever. Those batches have a separate limit of the same size, so
+stuck batches don't take the slots of running ones but still can't pile up unnoticed (#271).
 """
+
+
+async def limit_reached(batch_qs: QuerySet[Batch], limit: int, token: Token) -> bool:
+    """
+    Whether `batch_qs` holds `limit` or more batches.
+
+    Local statuses only change on reload, so at the limit the batches are reloaded from
+    upstream and counted again: batches that finished upstream don't count.
+    """
+    if await batch_qs.acount() < limit:
+        return False
+    try:
+        client = get_files_api_client()
+    except ValueError:
+        return True
+    batch_list = [b async for b in batch_qs.select_related("input_file")]
+    await asyncio.gather(*(refresh_batch(b, token, client) for b in batch_list))
+    return await batch_qs.acount() >= limit
 
 
 async def refresh_batch(
@@ -115,28 +135,18 @@ async def batches(
     if pydantic_model is None:
         return error_response("Invalid request body", status=400)
 
-    # Check batch limit before creating batch (for upstream quota management)
+    # Check batch limits before creating batch (for upstream quota management)
     if token.service_account:
-        active_qs = Batch.objects.filter(
-            token__service_account__team=token.service_account.team, status__in=LIMITED_STATUSES
-        )
+        batch_qs = Batch.objects.filter(token__service_account__team=token.service_account.team)
         limit = settings.MAX_TEAM_BATCHES
     else:
-        active_qs = Batch.objects.filter(token__user=token.user, status__in=LIMITED_STATUSES)
+        batch_qs = Batch.objects.filter(token__user=token.user)
         limit = settings.MAX_USER_BATCHES
 
-    if await active_qs.acount() >= limit:
-        # Local statuses only change on reload, so batches that finished upstream may
-        # still count here. Reload them and count again before rejecting.
-        try:
-            client = get_files_api_client()
-        except ValueError:
-            pass
-        else:
-            active = [b async for b in active_qs.select_related("input_file")]
-            await asyncio.gather(*(refresh_batch(b, token, client) for b in active))
-        if await active_qs.acount() >= limit:
-            return error_response(f"Batch limit reached ({limit})", status=403)
+    if await limit_reached(batch_qs.filter(status__in=LIMITED_STATUSES), limit, token):
+        return error_response(f"Batch limit reached ({limit})", status=403)
+    if await limit_reached(batch_qs.filter(status=BatchStatus.CANCELLING), limit, token):
+        return error_response(f"Cancelling batch limit reached ({limit})", status=403)
 
     try:
         client = get_files_api_client()

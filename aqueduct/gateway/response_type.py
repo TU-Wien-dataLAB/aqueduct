@@ -226,6 +226,12 @@ def _estimate_input_tokens(request_body: Mapping[str, object] | None) -> int:
             _responses_input_to_text(request_body.get("input")) if "input" in request_body else ""
         )
         parts = [s for s in (instr_text, input_text) if s]
+        # Tool definitions are billed as input tokens on this API too, the same
+        # way the chat branch above counts them; leaving them out under-reports
+        # an aborted stream's usage by the whole tool schema.
+        tools = request_body.get("tools")
+        if isinstance(tools, list) and tools:
+            parts.append(json.dumps(tools, separators=(",", ":")))
         if parts:
             return _count_text_tokens("\n".join(parts))
     except Exception:

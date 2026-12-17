@@ -13,6 +13,7 @@ from gateway.decorators import (
     catch_router_exceptions,
     log_request,
     parse_body,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -29,6 +30,7 @@ from .files import sync_batch_file_if_needed
 @tos_accepted
 @parse_body(TypeAdapter(BatchCreateParams))
 @log_request
+@run_plugins(endpoint_key="batches", pydantic_type=BatchCreateParams, response_kind="json")
 @catch_router_exceptions
 async def batches(
     request: ASGIRequest,

@@ -18,6 +18,7 @@ from gateway.decorators import (
     log_request,
     parse_body,
     resolve_alias,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -54,6 +55,7 @@ class ImageEditBody(RootModel):  # type: ignore[type-arg]
 @check_model_rate_limits
 @resolve_alias
 @check_model_availability
+@run_plugins(endpoint_key="images/edits", pydantic_type=ImageEditParams, response_kind="json")
 @catch_router_exceptions
 async def image_edit(
     request: ASGIRequest,

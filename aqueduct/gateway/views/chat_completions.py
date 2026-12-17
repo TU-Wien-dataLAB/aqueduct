@@ -22,6 +22,7 @@ from gateway.decorators import (
     parse_body,
     process_file_content,
     resolve_alias,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -45,6 +46,11 @@ from management.models import Request
 @resolve_alias
 @check_model_availability
 @normalize_reasoning_fields
+@run_plugins(
+    endpoint_key="chat/completions",
+    pydantic_type=openai.types.chat.CompletionCreateParams,
+    response_kind="json_or_streaming",
+)
 @catch_router_exceptions
 async def chat_completions(
     request: ASGIRequest,

@@ -20,6 +20,7 @@ from gateway.decorators import (
     log_request,
     parse_body,
     resolve_alias,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -40,6 +41,11 @@ from management.models import Request
 @resolve_alias
 @ensure_usage
 @check_model_availability
+@run_plugins(
+    endpoint_key="audio/speech",
+    pydantic_type=openai.types.audio.SpeechCreateParams,
+    response_kind="streaming",
+)
 @catch_router_exceptions
 async def speech(
     request: ASGIRequest,

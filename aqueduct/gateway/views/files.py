@@ -20,6 +20,7 @@ from gateway.decorators import (
     log_request,
     parse_body,
     process_batch_file,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -133,6 +134,7 @@ async def sync_batch_file_if_needed(
 @parse_body(model=TypeAdapter(FilesCreateParams))
 @process_batch_file
 @log_request
+@run_plugins(endpoint_key="files", pydantic_type=FilesCreateParams, response_kind="json")
 @catch_router_exceptions
 async def files(
     request: ASGIRequest,

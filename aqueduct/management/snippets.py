@@ -24,15 +24,31 @@ CONFIG_METHODS = ("org_name", "team_names", "display_team_names", "user_group")
 
 class ConfigSnippet:
     def org_name(self, claims: dict[str, Any]) -> str | None:
+        """Org name for a user, from their OIDC ``claims``.
+
+        Default: ``"default"``.
+        """
         return DEFAULT_ORG_NAME
 
     def team_names(self, claims: dict[str, Any]) -> list[str]:
+        """Names of the teams a user belongs to, from their OIDC ``claims``.
+
+        Default: ``[]``.
+        """
         return []
 
     def display_team_names(self, team_names: list[str]) -> list[tuple[str, str]]:
+        """Map team names to ``(name, display_name)`` pairs.
+
+        Default: ``[(name, name), ...]``.
+        """
         return [(team_name, team_name) for team_name in team_names]
 
     def user_group(self, claims: dict[str, Any]) -> str:
+        """User group for a user, from their OIDC ``claims``.
+
+        Default: ``"user"``.
+        """
         return DEFAULT_USER_GROUP
 
 

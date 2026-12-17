@@ -19,6 +19,7 @@ from gateway.decorators import (
     log_request,
     parse_body,
     resolve_alias,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -40,6 +41,11 @@ from management.models import Request, Token
 @check_model_rate_limits
 @resolve_alias
 @check_model_availability
+@run_plugins(
+    endpoint_key="decisions",
+    pydantic_type=openai.types.decision_create_params.DecisionCreateParams,
+    response_kind="json",
+)
 @catch_router_exceptions
 async def decisions(
     request: ASGIRequest,

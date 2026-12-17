@@ -21,6 +21,7 @@ dependencies = [
     "openai==3.26.0",
     "prometheus-client>=0.26.0",
     "pydantic>=2.12",
+    "tiktoken>=0.9.0",
     "whitenoise>=6.9.0",
 ]
 

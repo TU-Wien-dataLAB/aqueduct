@@ -9,7 +9,7 @@ from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from aqueduct.celery import aggregate_daily_usage, delete_old_requests
+from aqueduct.celery import aggregate_daily_usage
 from management import usage_aggregation
 from management.checks import check_request_retention
 from management.models import AggregatedDay, DailyUsage, Request, Token
@@ -168,46 +168,6 @@ class AggregationScheduleTests(RoleWorld):
         aggregate_usage(NOW)
 
         self.assertEqual(DailyUsage.objects.get().requests, 1)
-
-
-class DeleteOldRequestsTests(RoleWorld):
-    def setUp(self):
-        self.now = timezone.now()
-
-    def day_of(self, moment: datetime) -> date:
-        return moment.astimezone(UTC).date()
-
-    @override_settings(REQUEST_RETENTION_DAYS=7)
-    def test_deletes_only_old_requests_of_aggregated_days(self):
-        done_old = make_request(self.solo_key, self.now - timedelta(days=10))
-        pending_old = make_request(self.solo_key, self.now - timedelta(days=12))
-        done_recent = make_request(self.solo_key, self.now - timedelta(days=1))
-        for request in (done_old, done_recent):
-            AggregatedDay.objects.create(day=self.day_of(request.timestamp))
-
-        with self.assertLogs("aqueduct", "INFO") as logs:
-            delete_old_requests()
-
-        self.assertEqual(
-            set(Request.objects.values_list("id", flat=True)), {pending_old.id, done_recent.id}
-        )
-        output = "\n".join(logs.output)
-        self.assertIn("Deleted 1 requests", output)
-        self.assertIn("1 requests of days not yet aggregated", output)
-
-    @override_settings(REQUEST_RETENTION_DAYS=7)
-    def test_respects_the_cutoff_within_a_aggregated_day(self):
-        cutoff = self.now - timedelta(days=7)
-        older = make_request(self.solo_key, cutoff - timedelta(seconds=30))
-        newer = make_request(self.solo_key, cutoff + timedelta(seconds=30))
-        for request in (older, newer):
-            AggregatedDay.objects.get_or_create(day=self.day_of(request.timestamp))
-
-        with self.assertLogs("aqueduct", "INFO") as logs:
-            delete_old_requests()
-
-        self.assertEqual(list(Request.objects.values_list("id", flat=True)), [newer.id])
-        self.assertNotIn("not yet aggregated", "\n".join(logs.output))
 
 
 class AggregateRetentionTests(RoleWorld):

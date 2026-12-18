@@ -2,6 +2,7 @@ import dataclasses
 from typing import Any, ClassVar
 
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 
 from management.models.token import Token
@@ -37,6 +38,18 @@ class Usage:
             cached_input_tokens=self.cached_input_tokens - other.cached_input_tokens,
             reasoning_tokens=self.reasoning_tokens - other.reasoning_tokens,
         )
+
+
+STATUSES = {
+    "ok": Q(status_code__lt=400),
+    "rate_limited": Q(status_code=429),
+    "failed": Q(status_code__gte=400) & ~Q(status_code=429),
+    "client_error": Q(status_code__gte=400, status_code__lt=500) & ~Q(status_code=429),
+    "server_error": Q(status_code__gte=500),
+}
+"""The status filters of requests; a request without a status code matches none. The Requests
+log's tabs show the first three, the Usage page links to all, the daily usage counts all but
+"failed"."""
 
 
 class Request(models.Model):

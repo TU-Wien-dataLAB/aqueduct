@@ -1,10 +1,11 @@
 import asyncio
 import logging
 import os
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 from celery import Celery
 from django.conf import settings
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 
 logger = logging.getLogger("aqueduct")
@@ -27,16 +28,34 @@ app.autodiscover_tasks()
 @app.task(bind=True, ignore_result=True)
 def delete_old_requests(self: object) -> None:
     """
-    Deletes Request objects older than REQUEST_RETENTION_DAYS.
+    Deletes Request objects older than REQUEST_RETENTION_DAYS whose UTC day is aggregated into
+    the daily usage. The requests of other days stay until an aggregation covers them.
     """
-    from management.models import Request  # Import here to avoid issues at startup
+    # Import here to avoid issues at startup
+    from management.models import AggregatedDay, Request
 
     retention_days = getattr(settings, "REQUEST_RETENTION_DAYS", 30)
     cutoff = timezone.now() - timedelta(days=retention_days)
     old_requests = Request.objects.filter(timestamp__lt=cutoff)
-    count = old_requests.count()
-    old_requests.delete()
+    aggregated = old_requests.alias(day=TruncDate("timestamp", tzinfo=UTC)).filter(
+        day__in=AggregatedDay.objects.values("day")
+    )
+    count = aggregated.count()
+    aggregated.delete()
     logger.info("Deleted %s requests older than %s days (before %s)", count, retention_days, cutoff)
+
+
+@app.task(bind=True, ignore_result=True)
+def aggregate_daily_usage(self: object) -> None:
+    """
+    Rolls finished UTC days of requests up into the daily usage, then deletes daily usage
+    older than USAGE_AGGREGATE_RETENTION_DAYS (if set).
+    """
+    from management.usage_aggregation import aggregate_usage, delete_old_daily_usage
+
+    days = aggregate_usage()
+    logger.info("Aggregated the usage of %s days.", len(days))
+    delete_old_daily_usage()
 
 
 @app.task(bind=True, ignore_result=True)

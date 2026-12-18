@@ -63,7 +63,7 @@ class UsageArithmeticProperties(SimpleTestCase):
 
     @given(st.lists(usages, max_size=20), st.data())
     def test_any_grouping_gives_the_same_sum(self, rows, data):
-        """What a rollup does: sum per group (say per day), then sum the groups."""
+        """What an aggregation does: sum per group (say per day), then sum the groups."""
         total = sum(rows, Usage())
         cuts = sorted(data.draw(st.sets(st.integers(0, len(rows)))))
         bounds = [0, *cuts, len(rows)]

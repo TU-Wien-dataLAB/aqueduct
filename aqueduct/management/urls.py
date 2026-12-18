@@ -48,6 +48,7 @@ urlpatterns = [
     path("settings/", views.SettingsView.as_view(), name="settings"),
     path("requests/", views.RequestLogView.as_view(), name="requests"),
     path("usage/", views.UsageDashboardView.as_view(), name="usage"),
+    path("usage/export/", views.UsageExportView.as_view(), name="usage_export"),
     path("files/", views.UserFilesView.as_view(), name="files"),
     path("files/<str:id>/delete/", views.FileDeleteView.as_view(), name="file_delete"),
     path("batches/", views.UserBatchesView.as_view(), name="batches"),

@@ -13,7 +13,8 @@ from prometheus_client.parser import text_string_to_metric_families
 
 from gateway.decorators.limits import model_concurrency_key
 from gateway.tests.utils.base import GatewayIntegrationTestCase
-from management.models import Request, Token
+from management.models import AggregatedDay, Request, Token
+from management.usage_aggregation import last_finished_day
 
 TOKEN = "metrics-token"
 PATHS = ("/metrics", "/metrics/")
@@ -171,6 +172,20 @@ class MetricsEndpointTests(GatewayIntegrationTestCase):
             },
         )
 
+    def test_days_not_aggregated_counts_the_gaps_since_the_first_aggregated_day(self):
+        self.assertNotIn("aqueduct_usage_days_not_aggregated", self.scrape_ok().families)
+
+        end = last_finished_day(timezone.now())
+        for days_back in (5, 4, 2):  # 3, 1 and 0 days back are missing
+            AggregatedDay.objects.create(day=end - timedelta(days=days_back))
+
+        self.assertEqual(self.scrape_ok().value("aqueduct_usage_days_not_aggregated"), 3)
+
+        AggregatedDay.objects.create(day=end - timedelta(days=3))
+        AggregatedDay.objects.create(day=end - timedelta(days=1))
+        AggregatedDay.objects.create(day=end)
+        self.assertEqual(self.scrape_ok().value("aqueduct_usage_days_not_aggregated"), 0)
+
     def test_concurrency_limit_from_router_config_then_settings_default(self):
         config = {
             "model_list": [
@@ -215,6 +230,7 @@ class MetricsEndpointTests(GatewayIntegrationTestCase):
 
         self.assertEqual(scrape.value("aqueduct_db_up"), 0)
         self.assertNotIn("aqueduct_requests_last_minute", scrape.families)
+        self.assertNotIn("aqueduct_usage_days_not_aggregated", scrape.families)
         self.assertEqual(scrape.value("aqueduct_redis_up"), 1)
         self.assertIn("aqueduct_inflight_requests", scrape.families)
 

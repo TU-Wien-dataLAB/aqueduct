@@ -1,4 +1,5 @@
 from management.models.batch import Batch, BatchStatus, default_request_counts, generate_batch_id
+from management.models.daily_usage import AggregatedDay, DailyUsage
 from management.models.file_object import FileObject, generate_file_id
 from management.models.mixins import LimitMixin, LimitSet
 from management.models.org import Org
@@ -27,8 +28,10 @@ from management.models.vector_store_file_batch import (
 __all__ = [
     "AccessEffect",
     "AccessRule",
+    "AggregatedDay",
     "Batch",
     "BatchStatus",
+    "DailyUsage",
     "FileObject",
     "LimitMixin",
     "LimitSet",

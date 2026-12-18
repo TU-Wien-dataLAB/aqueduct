@@ -39,10 +39,7 @@ class TeamsListTest(RoleWorld):
         Request.objects.create(token=self.member_key, input_tokens=1000)
         page = self.as_user(self.org_admin).get(reverse("org"))
         weeks = {team.name: team.week for team in page.context["teams"]}
-        self.assertEqual(
-            weeks["NLP Lab"],
-            {"token__service_account__team": self.team.id, "requests": 2, "tokens": 127},
-        )
+        self.assertEqual(weeks["NLP Lab"], {"requests": 2, "tokens": 127})
         self.assertIsNone(weeks["Robotics"])
         self.assertContains(page, "Requests, 7 days")
         self.assertContains(page, ">127</td>")

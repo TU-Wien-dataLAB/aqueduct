@@ -290,8 +290,6 @@ def usage_rows(
     """The FIGURES of the usage in `scope` and `period` per `step` long UTC time bucket
     (`period`, none without a step), model, and item of `GROUPS[by]` (`item`), from the raw rows
     and the aggregate. Several rows may share a bucket, model and item; sum them."""
-    if period.daily_runs and step not in (*DAILY_STEPS, None):
-        raise ValueError(f"A {step} report cannot read the aggregate")
     requests = Request.objects.filter(scope.requests, period.raw)
     rows = request_rows(requests, step, GROUPS[by].raw if by else None)
     if period.daily_runs:

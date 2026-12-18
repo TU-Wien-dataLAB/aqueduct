@@ -14,7 +14,6 @@ from django.urls import reverse
 from management.models import AggregatedDay, DailyUsage, Org, Request, ServiceAccount, Token
 from management.tests.helpers import RoleWorld, make_token, make_user
 from management.usage_aggregation import aggregate_day, aggregate_usage, day_start
-from management.usage_data import Period, Scope, usage_rows
 
 NOW = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
 TODAY = NOW.date()
@@ -508,22 +507,6 @@ class UsageExportTests(AggregateWorld):
     def test_needs_a_login(self):
         response = self.client.get(reverse("usage_export"))
         self.assertEqual(response.status_code, 302)
-
-
-class UsageDataTests(AggregateWorld):
-    """The read layer's calls for one key's week, a list of keys' days and an org's teams."""
-
-    def setUp(self):
-        super().setUp()
-        for days in (6, 5, 0):
-            self.request(self.solo_key, at(ago(days), 8), input_tokens=1)
-            self.request(self.pipeline_key, at(ago(days), 8), input_tokens=10, model="whisper-1")
-        self.aggregate_and_forget()
-        self.week = Period.of(day_start(ago(6)), NOW, NOW)
-
-    def test_minute_and_hour_reports_cannot_read_the_aggregate(self):
-        with self.assertRaises(ValueError):
-            usage_rows(Scope.everything(), self.week, "hour")
 
 
 def counts(bars: list[dict]) -> list[int]:

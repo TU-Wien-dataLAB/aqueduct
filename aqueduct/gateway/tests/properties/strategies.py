@@ -123,3 +123,42 @@ def sent_requests(
         "at": draw(times_of_day),
         **draw(request_figures),
     }
+
+
+# Concurrency limits for the concurrency tests: small on purpose, so slots fill up.
+slot_limits = st.integers(min_value=1, max_value=3)
+
+
+@st.composite
+def router_configs(draw: st.DrawFn) -> Any:
+    """A router config with 1-3 public models, and what a test needs to know about it.
+
+    Each model has 0-2 aliases and 1-2 deployments (entries sharing its `model_name`, with
+    distinct `model_info.id`s), and maybe a `max_parallel_requests` on its first entry,
+    the one the gateway reads. The router may set `default_max_parallel_requests`.
+    All names, aliases and IDs are distinct. Returns `config`, `names` (every name the
+    config accepts -> its public name) and `limits` (public name -> its configured limit,
+    the router default applied, or None).
+    """
+    router_default = draw(st.none() | slot_limits)
+    model_list: list[dict[str, Any]] = []
+    names: dict[str, str] = {}
+    limits: dict[str, int | None] = {}
+    for letter in "abc"[: draw(st.integers(min_value=1, max_value=3))]:
+        public = f"model-{letter}"
+        aliases = [f"alias-{letter}{i}" for i in range(1, draw(st.integers(0, 2)) + 1)]
+        ids = [f"dep-{letter}{i}" for i in range(1, draw(st.integers(1, 2)) + 1)]
+        own_limit = draw(st.none() | slot_limits)
+        first: dict[str, Any] = {"id": ids[0]}
+        if aliases:
+            first["aliases"] = aliases
+        if own_limit is not None:
+            first["max_parallel_requests"] = own_limit
+        model_list.append({"model_name": public, "model_info": first})
+        model_list += [{"model_name": public, "model_info": {"id": id_}} for id_ in ids[1:]]
+        names.update(dict.fromkeys([public, *aliases, *ids], public))
+        limits[public] = own_limit if own_limit is not None else router_default
+    config: dict[str, Any] = {"model_list": model_list}
+    if router_default is not None:
+        config["default_max_parallel_requests"] = router_default
+    return SimpleNamespace(config=config, names=names, limits=limits)

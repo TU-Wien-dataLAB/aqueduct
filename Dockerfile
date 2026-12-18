@@ -3,6 +3,7 @@ FROM python:3.12-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+ENV TIKTOKEN_CACHE_DIR=/usr/local/share/tiktoken_cache
 
 # Builder stage for dependencies
 FROM base AS builder
@@ -22,6 +23,9 @@ FROM base AS final
 
 # Copy installed Python packages
 COPY --from=builder /install /usr/local
+
+# Pre-download the tokenizer (keep in sync with TOKENIZER_ENCODING in gateway/config.py)
+RUN python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
 
 # Create a user, so that the processes in the containers don't run as root
 RUN groupadd -g 1000 aqueduct && useradd -u 1000 -g 1000 -r aqueduct

@@ -28,36 +28,36 @@ app.autodiscover_tasks()
 @app.task(bind=True, ignore_result=True)
 def delete_old_requests(self: object) -> None:
     """
-    Deletes Request objects older than REQUEST_RETENTION_DAYS whose UTC day is rolled up into
-    the daily usage. The requests of other days stay until a rollup covers them.
+    Deletes Request objects older than REQUEST_RETENTION_DAYS whose UTC day is aggregated into
+    the daily usage. The requests of other days stay until an aggregation covers them.
     """
     # Import here to avoid issues at startup
-    from management.models import Request, RolledUpDay
+    from management.models import AggregatedDay, Request
 
     retention_days = getattr(settings, "REQUEST_RETENTION_DAYS", 30)
     cutoff = timezone.now() - timedelta(days=retention_days)
     old_requests = Request.objects.filter(timestamp__lt=cutoff)
-    rolled_up = old_requests.alias(day=TruncDate("timestamp", tzinfo=UTC)).filter(
-        day__in=RolledUpDay.objects.values("day")
+    aggregated = old_requests.alias(day=TruncDate("timestamp", tzinfo=UTC)).filter(
+        day__in=AggregatedDay.objects.values("day")
     )
-    count = rolled_up.count()
+    count = aggregated.count()
     held_back = old_requests.count() - count
-    rolled_up.delete()
+    aggregated.delete()
     logger.info("Deleted %s requests older than %s days (before %s)", count, retention_days, cutoff)
     if held_back:
-        logger.warning("Kept %s requests of days not yet rolled up into the daily usage", held_back)
+        logger.warning("Kept %s requests of days not yet aggregated", held_back)
 
 
 @app.task(bind=True, ignore_result=True)
-def roll_up_daily_usage(self: object) -> None:
+def aggregate_daily_usage(self: object) -> None:
     """
     Rolls finished UTC days of requests up into the daily usage, then deletes daily usage
     older than USAGE_AGGREGATE_RETENTION_DAYS (if set).
     """
-    from management.usage_rollup import delete_old_daily_usage, roll_up_usage
+    from management.usage_aggregation import aggregate_usage, delete_old_daily_usage
 
-    days = roll_up_usage()
-    logger.info("Rolled up the usage of %s days.", len(days))
+    days = aggregate_usage()
+    logger.info("Aggregated the usage of %s days.", len(days))
     delete_old_daily_usage()
 
 

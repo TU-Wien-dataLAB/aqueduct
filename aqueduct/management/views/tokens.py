@@ -34,8 +34,8 @@ from gateway.config import get_router_config
 from gateway.rate_limiting import get_per_token_usage
 from management.forms import TokenCreateForm
 from management.models import DailyUsage, LimitSet, Request, ServiceAccount, Token
+from management.usage_aggregation import day_start
 from management.usage_data import Period, Scope, usage_rows, utc_midnight
-from management.usage_rollup import day_start
 from management.views.base import BaseAqueductView
 from management.views.requests import SPANS
 from management.views.usage import model_rows, show_requests, spark, usage_charts, usage_series
@@ -47,8 +47,8 @@ NEW_KEY_TAG = "token-regenerated-key"
 def last_used(key: str = "pk") -> Coalesce:
     """The time of the newest request of the key at `key`: the later of its newest raw row and
     the newest request of its newest day in the daily aggregate. Mostly that is the raw row,
-    since raw rows are deleted oldest first; but only those of rolled-up days are deleted, so
-    while the rollup of a day failed, its rows outlive those of the days after it. Each side is
+    since raw rows are deleted oldest first; but only those of aggregated days are deleted, so
+    while the aggregation of a day failed, its rows outlive those of the days after it. Each side is
     one step into an index per key, (token, timestamp) and (token, day), where Max over a join
     reads every request of every key."""
     newest = Request.objects.filter(token=OuterRef(key)).order_by("-timestamp")

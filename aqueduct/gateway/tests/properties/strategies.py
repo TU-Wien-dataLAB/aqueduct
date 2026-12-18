@@ -80,8 +80,8 @@ def limiters(draw: st.DrawFn, name: str = "limiter") -> Any:
     )
 
 
-# Moments for the usage rollup and reports, which cut time into UTC days and months: any
-# time, but often right at a cut (midnight, the end of the rollup's two hours of grace)
+# Moments for the usage aggregation and reports, which cut time into UTC days and months: any
+# time, but often right at a cut (midnight, the end of the aggregation's two hours of grace)
 # and around the ends of months, years and leap days.
 times_of_day = st.sampled_from([time.min, time.max, time(1, 59, 59, 999999), time(2)]) | st.times()
 calendar_days = st.sampled_from(

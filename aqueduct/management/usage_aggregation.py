@@ -8,7 +8,7 @@ from django.db import transaction
 from django.db.models import Count, Max, Min, Sum
 from django.utils import timezone
 
-from management.models import DailyUsage, Org, Request, RolledUpDay, Team, Token
+from management.models import AggregatedDay, DailyUsage, Org, Request, Team, Token
 from management.models.request import STATUSES
 
 logger = logging.getLogger("aqueduct")
@@ -42,34 +42,34 @@ def last_finished_day(now: datetime) -> date:
     return (now - GRACE).astimezone(UTC).date() - timedelta(days=1)
 
 
-def roll_up_usage(now: datetime | None = None) -> list[date]:
-    """Roll up every finished UTC day that is not rolled up yet, from the day of the oldest
-    request on, and return the days rolled up. Days without requests are marked as rolled up
+def aggregate_usage(now: datetime | None = None) -> list[date]:
+    """Aggregate every finished UTC day that is not aggregated yet, from the day of the oldest
+    request on, and return the days aggregated. Days without requests are marked as aggregated
     too. A day that fails is logged and left for the next run."""
     now = now or timezone.now()
     first = Request.objects.aggregate(first=Min("timestamp"))["first"]
     if first is None:
         return []
     start, end = first.astimezone(UTC).date(), last_finished_day(now)
-    done = set(RolledUpDay.objects.filter(day__range=(start, end)).values_list("day", flat=True))
-    rolled_up = []
+    done = set(AggregatedDay.objects.filter(day__range=(start, end)).values_list("day", flat=True))
+    aggregated = []
     for offset in range((end - start).days + 1):
         day = start + timedelta(days=offset)
         if day in done:
             continue
         try:
-            rows = roll_up_day(day)
+            rows = aggregate_day(day)
         except Exception:
-            logger.exception("Failed to roll up the usage of %s", day)
+            logger.exception("Failed to aggregate the usage of %s", day)
             continue
-        logger.info("Rolled up the usage of %s into %s rows", day, rows)
-        rolled_up.append(day)
-    return rolled_up
+        logger.info("Aggregated the usage of %s into %s rows", day, rows)
+        aggregated.append(day)
+    return aggregated
 
 
-def roll_up_day(day: date) -> int:
+def aggregate_day(day: date) -> int:
     """Replace the `DailyUsage` rows of `day` with its requests' figures per key and model,
-    mark the day as rolled up, and return the number of rows."""
+    mark the day as aggregated, and return the number of rows."""
     start = day_start(day)
     groups = list(
         Request.objects.filter(timestamp__gte=start, timestamp__lt=start + timedelta(days=1))
@@ -99,7 +99,7 @@ def roll_up_day(day: date) -> int:
     with transaction.atomic():
         DailyUsage.objects.filter(day=day).delete()
         DailyUsage.objects.bulk_create(rows)
-        RolledUpDay.objects.create(day=day)
+        AggregatedDay.objects.create(day=day)
     return len(rows)
 
 
@@ -131,7 +131,7 @@ def ownership(token: Token) -> dict[str, object]:
 
 def delete_old_daily_usage(now: datetime | None = None) -> int:
     """Delete the `DailyUsage` rows of days more than USAGE_AGGREGATE_RETENTION_DAYS before
-    `now`, if that is set, and return their number. The days stay marked as rolled up."""
+    `now`, if that is set, and return their number. The days stay marked as aggregated."""
     days = settings.USAGE_AGGREGATE_RETENTION_DAYS
     if days is None:
         return 0

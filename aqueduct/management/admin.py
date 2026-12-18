@@ -23,6 +23,7 @@ from gateway.config import get_files_api_client
 from gateway.rate_limiting import get_per_token_usage
 from management.models import (
     AccessRule,
+    AggregatedDay,
     Batch,
     DailyUsage,
     FileObject,
@@ -33,7 +34,6 @@ from management.models import (
     Request,
     Resource,
     ResourceKind,
-    RolledUpDay,
     ServiceAccount,
     Snippet,
     SnippetType,
@@ -703,9 +703,9 @@ class DailyUsageAdmin(ReadOnlyAdmin):
     ordering: ClassVar[tuple] = ("-day",)
 
 
-@admin.register(RolledUpDay)
-class RolledUpDayAdmin(ReadOnlyAdmin):
-    list_display: ClassVar[tuple] = ("day", "rolled_up_at")
+@admin.register(AggregatedDay)
+class AggregatedDayAdmin(ReadOnlyAdmin):
+    list_display: ClassVar[tuple] = ("day", "aggregated_at")
     ordering: ClassVar[tuple] = ("-day",)
 
 

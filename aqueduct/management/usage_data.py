@@ -1,8 +1,8 @@
 """Usage figures read from raw `Request` rows and the `DailyUsage` aggregate together.
 
 A report covers a `Period` and counts what a `Scope` lets it see. Day-or-coarser reports read
-each UTC day that is rolled up and older than `RAW_DAYS` from the aggregate, and every other
-moment from the raw rows, so a day is never counted twice and a failed rollup leaves no gap.
+each UTC day that is aggregated and older than `RAW_DAYS` from the aggregate, and every other
+moment from the raw rows, so a day is never counted twice and a failed aggregation leaves no gap.
 `usage_rows` returns the rows of both in one shape, one grouped query per source.
 """
 
@@ -15,10 +15,10 @@ from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet, Sum
 from django.db.models.expressions import Combinable
 from django.db.models.functions import Coalesce, TruncDay, TruncHour, TruncMinute, TruncMonth
 
-from management.models import DailyUsage, Org, Request, RolledUpDay, Token
+from management.models import AggregatedDay, DailyUsage, Org, Request, Token
 from management.models.request import STATUSES
 from management.models.user_profile import UserProfile
-from management.usage_rollup import day_start
+from management.usage_aggregation import day_start
 
 TOTALS = {
     "requests": Count("id"),
@@ -52,7 +52,7 @@ TRUNCS = {"minute": TruncMinute, "hour": TruncHour, "day": TruncDay, "month": Tr
 DAILY_STEPS = ("day", "month")
 """The steps whose buckets are whole UTC days, which the aggregate can fill."""
 RAW_DAYS = 3
-"""Today, yesterday and the day before always read raw rows: their rollup may be missing, and
+"""Today, yesterday and the day before always read raw rows: their aggregation may be missing, and
 the raw rows are kept for at least this long (see `management.checks`)."""
 
 
@@ -164,7 +164,7 @@ class Scope:
     @classmethod
     def teams(cls, teams: Any) -> "Scope":
         """The service-account keys of `teams`, a list or queryset of teams; on the aggregate,
-        of the team each key had when its day was rolled up."""
+        of the team each key had when its day was aggregated."""
         return cls(Q(token__service_account__team__in=teams), Q(team__in=teams))
 
     @classmethod
@@ -189,7 +189,7 @@ class Period:
         cls, start: dt.datetime, end: dt.datetime, now: dt.datetime, *, daily: bool = True
     ) -> "Period":
         """From `start` to `end`. With `daily`, for reports in whole UTC days, each day wholly
-        in it that is rolled up and older than `RAW_DAYS` before `now` reads the aggregate;
+        in it that is aggregated and older than `RAW_DAYS` before `now` reads the aggregate;
         that takes a query."""
         if not daily:
             return cls(start, end)
@@ -202,7 +202,7 @@ class Period:
         )
         if first > last:
             return cls(start, end)
-        days = RolledUpDay.objects.filter(day__range=(first, last)).order_by("day")
+        days = AggregatedDay.objects.filter(day__range=(first, last)).order_by("day")
         runs: list[tuple[dt.date, dt.date]] = []
         for day in days.values_list("day", flat=True):
             if runs and runs[-1][1] == day - dt.timedelta(days=1):
@@ -258,7 +258,7 @@ def request_rows(
 def daily_rows(
     usage: QuerySet[DailyUsage], step: str | None, by: str | None = None
 ) -> list[dict[str, Any]]:
-    """`request_rows` of the requests that `usage` rolled up, from the aggregate's rows, in
+    """`request_rows` of the requests that `usage` aggregated, from the aggregate's rows, in
     one grouped pass."""
     groups: dict[str, Any] = {}
     if step == "day":

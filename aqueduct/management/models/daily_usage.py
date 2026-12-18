@@ -10,9 +10,10 @@ from management.models.token import Token
 
 
 class DailyUsage(models.Model):
-    """The requests of one key and model on one UTC day, rolled up from `Request` rows (see
-    `management.usage_rollup`), which outlives them. The owner's labels are copied at rollup
-    time so that a row keeps its meaning after its key, user, team or org is deleted."""
+    """The requests of one key and model on one UTC day, aggregated from `Request` rows (see
+    `management.usage_aggregation`), which outlives them. The owner's labels are copied when
+    the day is aggregated, so that a row keeps its meaning after its key, user, team or org is
+    deleted."""
 
     STATUS_FIELDS = ("ok", "rate_limited", "client_error", "server_error")
     """The status counts, each of the requests that the `STATUSES` filter of its name matches.
@@ -90,14 +91,14 @@ class DailyUsage(models.Model):
         return f"{self.day} {self.token_name} {self.model}"
 
 
-class RolledUpDay(models.Model):
-    """A UTC day whose requests are rolled up into `DailyUsage`; it is never rolled up again.
+class AggregatedDay(models.Model):
+    """A UTC day whose requests are aggregated into `DailyUsage`; it is never aggregated again.
 
     `DailyUsage` rows cannot mark the day themselves: a day without requests has none, and
-    USAGE_AGGREGATE_RETENTION_DAYS deletes them while the day stays rolled up."""
+    USAGE_AGGREGATE_RETENTION_DAYS deletes them while the day stays aggregated."""
 
     day = models.DateField(unique=True)
-    rolled_up_at = models.DateTimeField(default=timezone.now)
+    aggregated_at = models.DateTimeField(default=timezone.now)
 
     def __str__(self) -> str:
         return str(self.day)

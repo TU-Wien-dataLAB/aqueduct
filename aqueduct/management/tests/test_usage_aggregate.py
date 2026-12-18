@@ -11,10 +11,10 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from management.models import DailyUsage, Org, Request, RolledUpDay, ServiceAccount, Token
+from management.models import AggregatedDay, DailyUsage, Org, Request, ServiceAccount, Token
 from management.tests.helpers import RoleWorld, make_token, make_user
+from management.usage_aggregation import aggregate_day, aggregate_usage, day_start
 from management.usage_data import Period, Scope, usage_rows
-from management.usage_rollup import day_start, roll_up_day, roll_up_usage
 
 NOW = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
 TODAY = NOW.date()
@@ -43,10 +43,10 @@ class AggregateWorld(RoleWorld):
         fields.setdefault("status_code", 200)
         return Request.objects.create(token=key, model=model, timestamp=when, **fields)
 
-    def roll_up_and_forget(self, keep_days: int = 3) -> None:
-        """Roll up every finished day, then delete the raw rows of the days before the last
+    def aggregate_and_forget(self, keep_days: int = 3) -> None:
+        """Aggregate every finished day, then delete the raw rows of the days before the last
         `keep_days`, as the retention does."""
-        roll_up_usage(self.now)
+        aggregate_usage(self.now)
         kept_since = day_start(self.now.date()) - timedelta(days=keep_days)
         Request.objects.filter(timestamp__lt=kept_since).delete()
 
@@ -65,7 +65,7 @@ class AggregateReadTests(AggregateWorld):
         self.request(self.solo_key, at(ago(10)), input_tokens=200, status_code=500)
         self.request(self.solo_key, at(ago(1)), input_tokens=5)
         self.request(self.solo_key, at(TODAY, 9), input_tokens=7)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         self.assertEqual(Request.objects.count(), 2)
 
         context = self.page(self.solo, span="1m").context
@@ -88,11 +88,11 @@ class AggregateReadTests(AggregateWorld):
             },
         )
 
-    def test_the_last_three_days_read_raw_rows_even_when_rolled_up(self):
+    def test_the_last_three_days_read_raw_rows_even_when_aggregated(self):
         for days in (1, 2, 3):
             self.request(self.solo_key, at(ago(days), 6))
-        roll_up_usage(self.now)
-        # Requests that reach the raw rows after the rollup show which source a day reads.
+        aggregate_usage(self.now)
+        # Requests that reach the raw rows after the aggregation show which source a day reads.
         for days in (1, 2, 3):
             self.request(self.solo_key, at(ago(days), 7))
         by_day = {
@@ -109,7 +109,7 @@ class AggregateReadTests(AggregateWorld):
         for days in (12, 11, 0):
             self.request(self.member_key, at(ago(days), 8))
             self.request(self.pipeline_key, at(ago(days), 8), user_id="alice")
-        roll_up_usage(self.now)
+        aggregate_usage(self.now)
         for params in (
             {"span": "1m"},
             {"span": "1m", "org": "all"},
@@ -124,18 +124,18 @@ class AggregateReadTests(AggregateWorld):
 
     def test_hour_and_minute_ranges_never_read_the_aggregate(self):
         self.request(self.solo_key, at(ago(10)))
-        roll_up_usage(self.now)
+        aggregate_usage(self.now)
         with CaptureQueriesContext(connection) as queries:
             self.page(self.solo, start=f"{ago(10)}T00:00", end=f"{ago(9)}T00:00")
         self.assertFalse([q for q in queries if "management_dailyusage" in q["sql"]])
-        self.assertFalse([q for q in queries if "management_rolledupday" in q["sql"]])
+        self.assertFalse([q for q in queries if "management_aggregatedday" in q["sql"]])
 
     def test_response_time_averages_over_both_sources(self):
         self.request(self.solo_key, at(ago(10)), response_time_ms=100)
         self.request(self.solo_key, at(ago(10)), response_time_ms=300)
         self.request(self.solo_key, at(ago(10)), response_time_ms=None, status_code=None)
         self.request(self.solo_key, at(TODAY, 8), response_time_ms=900)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         (row,) = self.page(self.solo, span="1m").context["per_model"]
         self.assertEqual((row["requests"], row["avg_ms"]), (4, 1300 / 3))
 
@@ -145,7 +145,7 @@ class AggregateReadTests(AggregateWorld):
         self.request(self.pipeline_key, at(ago(10)), model="whisper-1", input_tokens=4)
         # A model the router no longer has is on no part of the page.
         self.request(self.pipeline_key, at(ago(10)), model="not-on-this-gateway", input_tokens=8)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         for params, expected in (
             ({}, 7),
             ({"token": self.pipeline_key.id}, 6),
@@ -159,7 +159,7 @@ class AggregateReadTests(AggregateWorld):
         self.request(self.member_key, at(TODAY, 8))
         self.request(self.pipeline_key, at(ago(10)))
         self.request(self.solo_key, at(ago(10)), model="not-on-this-gateway")
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         for params, names in (
             ({"span": "1m"}, ["member-laptop", "pipeline"]),
             ({"span": "1w"}, ["member-laptop"]),
@@ -176,8 +176,8 @@ class AggregateScopeTests(AggregateWorld):
             (self.solo_key, self.member_key, self.pipeline_key, self.foreign_key)
         ):
             self.request(key, at(ago(10)), input_tokens=10**tokens)
-        self.roll_up_and_forget()
-        # A row whose org is unknown: its key belonged to no org when it was rolled up.
+        self.aggregate_and_forget()
+        # A row whose org is unknown: its key belonged to no org when it was aggregated.
         DailyUsage.objects.create(
             day=ago(9),
             model="gpt-4.1-nano",
@@ -219,14 +219,14 @@ class UserIdLimitationTests(AggregateWorld):
     def test_requests_sent_with_the_viewers_email_count_on_raw_days_only(self):
         for when in (at(ago(10)), at(TODAY, 8)):
             self.request(self.member_key, when, user_id=self.solo.email, input_tokens=5)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         self.assertEqual(self.totals(self.solo, span="1m")["input"], 5)
 
     def test_a_picked_key_shows_aggregate_days_as_one_row(self):
         self.request(self.pipeline_key, at(ago(10)), user_id="alice", input_tokens=3)
         self.request(self.pipeline_key, at(ago(10)), user_id="bob", input_tokens=4)
         self.request(self.pipeline_key, at(TODAY, 8), user_id="alice", input_tokens=5)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         page = self.page(self.member, span="1m", token=self.pipeline_key.id)
         rows = page.context["top_items"]
         self.assertEqual(
@@ -295,7 +295,7 @@ class CalendarPresetTests(AggregateWorld):
             (datetime(2026, 12, 1, 0, 0, tzinfo=UTC), 8),
         ):
             self.request(self.solo_key, when, input_tokens=tokens)
-        roll_up_usage(self.now)
+        aggregate_usage(self.now)
         Request.objects.filter(timestamp__lt=datetime(2026, 11, 30, tzinfo=UTC)).delete()
         self.assertEqual(self.totals(self.solo, span="last-month")["input"], 2 + 4)
         self.assertEqual(self.totals(self.solo, span="this-month")["input"], 8)
@@ -308,7 +308,7 @@ class CalendarPresetTests(AggregateWorld):
         self.request(self.solo_key, datetime(2026, 3, 5, tzinfo=UTC), input_tokens=1)
         self.request(self.solo_key, datetime(2026, 3, 31, 23, tzinfo=UTC), input_tokens=1)
         self.request(self.solo_key, at(TODAY, 8), input_tokens=1)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         context = self.page(self.solo, span="this-year").context
         charts = context["charts"]
         self.assertEqual(charts["columns"], 12)
@@ -333,7 +333,7 @@ class DeletedOwnerTests(AggregateWorld):
         self.request(old, at(ago(10)), input_tokens=5)
         self.request(older, at(ago(10)), input_tokens=3)
         self.request(self.solo_key, at(ago(10)), input_tokens=1)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         old.delete()
         older.delete()
         page = self.page(self.org_admin, span="1m")
@@ -354,7 +354,7 @@ class DeletedOwnerTests(AggregateWorld):
         gone_user = make_user("gone", gone_org)
         self.request(make_token(gone_user, "gone-laptop"), at(ago(10)), input_tokens=5)
         self.request(self.solo_key, at(ago(10)), input_tokens=1)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         gone_user.delete()
         gone_org.delete()
         rows = self.page(self.admin, span="1m", org="all").context["top_items"]
@@ -364,12 +364,12 @@ class DeletedOwnerTests(AggregateWorld):
         )
 
     def test_a_service_account_key_counts_for_its_teams_org_in_both_sources(self):
-        """A lab-org admin's key of other-org's team counts for other-org, raw or rolled up."""
+        """A lab-org admin's key of other-org's team counts for other-org, raw or aggregated."""
         account = ServiceAccount.objects.create(name="robot", team=self.foreign_team)
         key = make_token(self.admin, "robot", service_account=account)
         self.request(key, at(ago(10)), input_tokens=1)
         self.request(key, at(TODAY, 8), input_tokens=2)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         rows = self.page(self.admin, span="1m", org="all").context["top_items"]
         self.assertEqual([(row["name"], row["input"]) for row in rows], [("other-org", 3)])
 
@@ -415,7 +415,7 @@ class UsageExportTests(AggregateWorld):
         )
         self.request(self.pipeline_key, at(TODAY, 8), model="whisper-1", status_code=404)
         self.request(self.member_key, at(TODAY, 8), cached_input_tokens=3, reasoning_tokens=2)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         response, rows = self.export(self.member, span="1m")
         self.assertEqual(
             list(rows[0]),
@@ -466,7 +466,7 @@ class UsageExportTests(AggregateWorld):
         for key in (self.solo_key, self.member_key, self.pipeline_key, self.foreign_key):
             self.request(key, at(ago(10)))
             self.request(key, at(TODAY, 8), model="whisper-1")
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
 
         def keys(user, **params):
             return sorted({row["key"] for row in self.export(user, span="1m", **params)[1]})
@@ -484,7 +484,7 @@ class UsageExportTests(AggregateWorld):
     def test_deleted_keys_come_out_under_their_copied_names(self):
         old = make_token(self.solo, "old-laptop")
         self.request(old, at(ago(10)), input_tokens=5)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         old.delete()
         (row,) = self.export(self.org_admin, span="1m")[1]
         self.assertEqual(
@@ -531,7 +531,7 @@ class UsageDataTests(AggregateWorld):
         for days in (6, 5, 0):
             self.request(self.solo_key, at(ago(days), 8), input_tokens=1)
             self.request(self.pipeline_key, at(ago(days), 8), input_tokens=10, model="whisper-1")
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         self.week = Period.of(day_start(ago(6)), NOW, NOW)
 
     def test_minute_and_hour_reports_cannot_read_the_aggregate(self):
@@ -569,7 +569,7 @@ class KeyListAggregateTests(AggregateWorld):
         self.request(self.member_key, at(ago(1)))
         self.request(self.member_key, at(TODAY, 9))
         self.request(self.pipeline_key, at(ago(5)))
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         self.assertEqual(Request.objects.count(), 2)
         self.check_week("member-laptop", [2, 0, 1, 0, 0, 1, 1])
         self.check_week("pipeline", [0, 1, 0, 0, 0, 0, 0])
@@ -577,7 +577,7 @@ class KeyListAggregateTests(AggregateWorld):
     def test_the_lists_do_not_query_per_key(self):
         self.request(self.member_key, at(ago(5)))
         self.request(self.member_key, at(TODAY, 8))
-        roll_up_usage(self.now)
+        aggregate_usage(self.now)
         queries = {}
         for user, url in ((self.member, "tokens"), (self.org_admin, "all_keys")):
             self.as_user(user).get(reverse(url))  # Warm the session and caches.
@@ -592,8 +592,8 @@ class KeyListAggregateTests(AggregateWorld):
         for key in (desktop, pipeline2_key):
             self.request(key, at(ago(5)))
             self.request(key, at(TODAY, 8))
-        RolledUpDay.objects.filter(day=ago(5)).delete()
-        roll_up_day(ago(5))
+        AggregatedDay.objects.filter(day=ago(5)).delete()
+        aggregate_day(ago(5))
         for user, url in ((self.member, "tokens"), (self.org_admin, "all_keys")):
             self.as_user(user).get(reverse(url))
             with self.subTest(url=url), self.assertNumQueries(queries[url]):
@@ -621,7 +621,7 @@ class KeyPageAggregateTests(AggregateWorld):
         self.request(self.solo_key, at(ago(1)), input_tokens=8)
         self.request(self.solo_key, at(TODAY, 9), input_tokens=16)
         self.request(self.member_key, at(ago(5)), input_tokens=32)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         per_model, by_day = self.week(self.solo_key)
         self.assertEqual(per_model, [("gpt-4.1-nano", 3, 26), ("whisper-1", 1, 4)])
         self.assertEqual(by_day, {"8 Dec": 1, "10 Dec": 1, "14 Dec": 1, "15 Dec": 1})
@@ -642,7 +642,7 @@ class OrgTeamsAggregateTests(AggregateWorld):
         self.request(self.pipeline_key, at(ago(1)), input_tokens=8)
         self.request(self.pipeline_key, at(TODAY, 9), input_tokens=16)
         self.request(self.member_key, at(ago(5)), input_tokens=1000)
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         for user in (self.org_admin, self.member):
             with self.subTest(user=user.username):
                 weeks = self.weeks(user)
@@ -653,7 +653,7 @@ class OrgTeamsAggregateTests(AggregateWorld):
         foreign = ServiceAccount.objects.create(name="foreign-sa", team=self.foreign_team)
         self.request(make_token(self.foreigner, "foreign-sa", service_account=foreign), at(ago(5)))
         self.request(self.pipeline_key, at(ago(5)))
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         self.assertEqual(set(self.weeks(self.org_admin)), {"NLP Lab", "Robotics"})
         self.assertEqual(self.weeks(self.org_admin)["NLP Lab"], {"requests": 1, "tokens": 0})
         self.assertEqual(self.weeks(self.other_org_admin)["Foreign"], {"requests": 1, "tokens": 0})
@@ -682,7 +682,7 @@ class LastUsedTests(AggregateWorld):
         self.request(self.member_key, at(ago(10), 15))
         self.request(self.member_key, at(ago(10), 13), model="dall-e-2")
         self.request(self.pipeline_key, at(ago(20), 9))
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         self.assertFalse(Request.objects.exists())
         found = self.last_used()
         self.assertEqual(
@@ -693,7 +693,7 @@ class LastUsedTests(AggregateWorld):
 
     def test_nothing_without_any_use(self):
         self.request(self.member_key, at(ago(10)))
-        self.roll_up_and_forget()
+        self.aggregate_and_forget()
         self.assertEqual(self.last_used()["solo-laptop"], {"detail": None, "all_keys": None})
         page = self.as_user(self.solo).get(reverse("token_detail", args=[self.solo_key.id]))
         self.assertContains(page, "Never used")

@@ -14,9 +14,9 @@ from hypothesis import strategies as st
 from hypothesis.extra.django import TestCase as HypothesisTestCase
 
 from gateway.tests.properties.strategies import sent_requests, times_of_day
-from management.models import DailyUsage, Request, RolledUpDay, ServiceAccount
+from management.models import AggregatedDay, DailyUsage, Request, ServiceAccount
 from management.tests.helpers import RoleWorld, make_token
-from management.usage_rollup import day_start, roll_up_day
+from management.usage_aggregation import aggregate_day, day_start
 
 KEYS = ["solo_key", "member_key", "pipeline_key", "foreign_key", "robot_key"]
 """RoleWorld's keys, three personal ones in two orgs and a team's service-account key, and
@@ -98,7 +98,7 @@ def reads_aggregate(
     day: date, marked: set[date], start: datetime, end: datetime, now: datetime
 ) -> bool:
     """Whether a report from `start` to `end` at `now` reads `day` from the aggregate: the day
-    is marked as rolled up, wholly in the range, and at least 3 days before today."""
+    is marked as aggregated, wholly in the range, and at least 3 days before today."""
     return (
         day in marked
         and start <= day_start(day)
@@ -135,17 +135,17 @@ class UsageWorld(HypothesisTestCase, RoleWorld):
         )
         return [{**request, "id": row.id} for request, row in zip(sent, rows, strict=True)]
 
-    def roll_up(self, days: Iterable[date]) -> None:
-        """Roll up each of `days`, finished or not, as a rollup that got to them would."""
+    def aggregate(self, days: Iterable[date]) -> None:
+        """Aggregate each of `days`, finished or not, as an aggregation that got to them would."""
         for day in days:
-            roll_up_day(day)
+            aggregate_day(day)
 
     def mark(self, days: Iterable[date]) -> None:
-        """Mark `days` as rolled up, without rows: days without requests."""
-        RolledUpDay.objects.bulk_create(RolledUpDay(day=day) for day in days)
+        """Mark `days` as aggregated, without rows: days without requests."""
+        AggregatedDay.objects.bulk_create(AggregatedDay(day=day) for day in days)
 
     def unmark(self, days: Iterable[date]) -> None:
-        """Leave `days` as a failed rollup leaves them: no rows, no mark."""
+        """Leave `days` as a failed aggregation leaves them: no rows, no mark."""
         days = list(days)
         DailyUsage.objects.filter(day__in=days).delete()
-        RolledUpDay.objects.filter(day__in=days).delete()
+        AggregatedDay.objects.filter(day__in=days).delete()

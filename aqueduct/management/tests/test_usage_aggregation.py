@@ -14,12 +14,12 @@ from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from aqueduct.celery import delete_old_requests, roll_up_daily_usage
-from management import usage_rollup
+from aqueduct.celery import aggregate_daily_usage, delete_old_requests
+from management import usage_aggregation
 from management.checks import check_request_retention
-from management.models import DailyUsage, Request, RolledUpDay, Token
+from management.models import AggregatedDay, DailyUsage, Request, Token
 from management.tests.helpers import RoleWorld
-from management.usage_rollup import delete_old_daily_usage, roll_up_usage
+from management.usage_aggregation import aggregate_usage, delete_old_daily_usage
 
 User = get_user_model()
 
@@ -37,11 +37,11 @@ def make_request(token, timestamp: datetime, model: str = "gpt-4.1-nano", **fiel
     return Request.objects.create(token=token, model=model, timestamp=timestamp, **fields)
 
 
-class RollupOwnershipTests(RoleWorld):
+class AggregationOwnershipTests(RoleWorld):
     def test_personal_key_belongs_to_its_user_and_their_org(self):
         make_request(self.solo_key, at(DAY))
 
-        roll_up_usage(NOW)
+        aggregate_usage(NOW)
 
         row = DailyUsage.objects.get()
         self.assertEqual(
@@ -59,7 +59,7 @@ class RollupOwnershipTests(RoleWorld):
         self.team_admin.profile.save()
         make_request(self.pipeline_key, at(DAY))
 
-        roll_up_usage(NOW)
+        aggregate_usage(NOW)
 
         row = DailyUsage.objects.get()
         self.assertEqual(
@@ -75,7 +75,7 @@ class RollupOwnershipTests(RoleWorld):
     def test_rows_outlive_their_token_user_team_and_org(self):
         make_request(self.solo_key, at(DAY))
         make_request(self.pipeline_key, at(DAY))
-        roll_up_usage(NOW)
+        aggregate_usage(NOW)
 
         self.team.delete()  # takes the service account and its key along
         self.solo.delete()  # takes the personal key along
@@ -113,55 +113,55 @@ class RollupOwnershipTests(RoleWorld):
         )
 
 
-class RollupScheduleTests(RoleWorld):
+class AggregationScheduleTests(RoleWorld):
     def test_nothing_to_do_without_requests(self):
-        self.assertEqual(roll_up_usage(NOW), [])
-        self.assertFalse(RolledUpDay.objects.exists())
+        self.assertEqual(aggregate_usage(NOW), [])
+        self.assertFalse(AggregatedDay.objects.exists())
 
     def test_a_day_is_finished_two_hours_after_it_ends(self):
         make_request(self.solo_key, at(DAY, 23, 59))
         make_request(self.solo_key, at(DAY + timedelta(days=1), 0, 30))  # today
 
-        self.assertEqual(roll_up_usage(at(DAY + timedelta(days=1), 1, 59, 59)), [])
-        self.assertFalse(RolledUpDay.objects.exists())
+        self.assertEqual(aggregate_usage(at(DAY + timedelta(days=1), 1, 59, 59)), [])
+        self.assertFalse(AggregatedDay.objects.exists())
 
-        self.assertEqual(roll_up_usage(at(DAY + timedelta(days=1), 2)), [DAY])
+        self.assertEqual(aggregate_usage(at(DAY + timedelta(days=1), 2)), [DAY])
         self.assertEqual(DailyUsage.objects.get().requests, 1)
 
     def test_a_failing_day_does_not_block_the_others(self):
         broken = DAY - timedelta(days=1)
         for offset in (2, 1, 0):
             make_request(self.solo_key, at(DAY - timedelta(days=offset)))
-        real = usage_rollup.roll_up_day
+        real = usage_aggregation.aggregate_day
 
-        def roll_up_day(day: date) -> int:
+        def aggregate_day(day: date) -> int:
             if day == broken:
                 raise RuntimeError("boom")
             return real(day)
 
         with (
-            mock.patch.object(usage_rollup, "roll_up_day", side_effect=roll_up_day),
+            mock.patch.object(usage_aggregation, "aggregate_day", side_effect=aggregate_day),
             self.assertLogs("aqueduct", "ERROR") as logs,
         ):
-            done = roll_up_usage(NOW)
+            done = aggregate_usage(NOW)
 
         self.assertEqual(done, [DAY - timedelta(days=2), DAY])
         self.assertIn(str(broken), logs.output[0])
-        self.assertFalse(RolledUpDay.objects.filter(day=broken).exists())
+        self.assertFalse(AggregatedDay.objects.filter(day=broken).exists())
 
-        self.assertEqual(roll_up_usage(NOW), [broken])
+        self.assertEqual(aggregate_usage(NOW), [broken])
 
     def test_a_failure_leaves_no_rows_of_the_day(self):
         make_request(self.solo_key, at(DAY))
 
         with (
-            mock.patch.object(RolledUpDay.objects, "create", side_effect=RuntimeError("boom")),
+            mock.patch.object(AggregatedDay.objects, "create", side_effect=RuntimeError("boom")),
             self.assertLogs("aqueduct", "ERROR"),
         ):
-            self.assertEqual(roll_up_usage(NOW), [])
+            self.assertEqual(aggregate_usage(NOW), [])
 
         self.assertFalse(DailyUsage.objects.exists())
-        self.assertFalse(RolledUpDay.objects.exists())
+        self.assertFalse(AggregatedDay.objects.exists())
 
     def test_retry_replaces_stale_rows_of_an_unmarked_day(self):
         # Rows without a marker, say from an interrupted run, are replaced, not added to.
@@ -170,7 +170,7 @@ class RollupScheduleTests(RoleWorld):
             day=DAY, model="gpt-4.1-nano", token=self.solo_key, requests=5, last_request_at=NOW
         )
 
-        roll_up_usage(NOW)
+        aggregate_usage(NOW)
 
         self.assertEqual(DailyUsage.objects.get().requests, 1)
 
@@ -183,12 +183,12 @@ class DeleteOldRequestsTests(RoleWorld):
         return moment.astimezone(UTC).date()
 
     @override_settings(REQUEST_RETENTION_DAYS=7)
-    def test_deletes_only_old_requests_of_rolled_up_days(self):
+    def test_deletes_only_old_requests_of_aggregated_days(self):
         done_old = make_request(self.solo_key, self.now - timedelta(days=10))
         pending_old = make_request(self.solo_key, self.now - timedelta(days=12))
         done_recent = make_request(self.solo_key, self.now - timedelta(days=1))
         for request in (done_old, done_recent):
-            RolledUpDay.objects.create(day=self.day_of(request.timestamp))
+            AggregatedDay.objects.create(day=self.day_of(request.timestamp))
 
         with self.assertLogs("aqueduct", "INFO") as logs:
             delete_old_requests()
@@ -198,21 +198,21 @@ class DeleteOldRequestsTests(RoleWorld):
         )
         output = "\n".join(logs.output)
         self.assertIn("Deleted 1 requests", output)
-        self.assertIn("1 requests of days not yet rolled up", output)
+        self.assertIn("1 requests of days not yet aggregated", output)
 
     @override_settings(REQUEST_RETENTION_DAYS=7)
-    def test_respects_the_cutoff_within_a_rolled_up_day(self):
+    def test_respects_the_cutoff_within_a_aggregated_day(self):
         cutoff = self.now - timedelta(days=7)
         older = make_request(self.solo_key, cutoff - timedelta(seconds=30))
         newer = make_request(self.solo_key, cutoff + timedelta(seconds=30))
         for request in (older, newer):
-            RolledUpDay.objects.get_or_create(day=self.day_of(request.timestamp))
+            AggregatedDay.objects.get_or_create(day=self.day_of(request.timestamp))
 
         with self.assertLogs("aqueduct", "INFO") as logs:
             delete_old_requests()
 
         self.assertEqual(list(Request.objects.values_list("id", flat=True)), [newer.id])
-        self.assertNotIn("not yet rolled up", "\n".join(logs.output))
+        self.assertNotIn("not yet aggregated", "\n".join(logs.output))
 
 
 class AggregateRetentionTests(RoleWorld):
@@ -220,7 +220,7 @@ class AggregateRetentionTests(RoleWorld):
         for offset in (40, 31, 30, 1):
             day = NOW.date() - timedelta(days=offset)
             DailyUsage.objects.create(day=day, token=self.solo_key, last_request_at=at(day))
-            RolledUpDay.objects.create(day=day)
+            AggregatedDay.objects.create(day=day)
 
     @override_settings(USAGE_AGGREGATE_RETENTION_DAYS=None)
     def test_keeps_rows_forever_by_default(self):
@@ -240,17 +240,17 @@ class AggregateRetentionTests(RoleWorld):
             sorted(DailyUsage.objects.values_list("day", flat=True)),
             [NOW.date() - timedelta(days=30), NOW.date() - timedelta(days=1)],
         )
-        self.assertEqual(RolledUpDay.objects.count(), 4)
+        self.assertEqual(AggregatedDay.objects.count(), 4)
 
     @override_settings(USAGE_AGGREGATE_RETENTION_DAYS=30)
-    def test_task_rolls_up_and_applies_the_retention(self):
+    def test_task_aggregates_and_applies_the_retention(self):
         today = timezone.now().date()
         DailyUsage.objects.create(
             day=today - timedelta(days=40), token=self.solo_key, last_request_at=timezone.now()
         )
         make_request(self.solo_key, timezone.now() - timedelta(days=3))
 
-        roll_up_daily_usage()
+        aggregate_daily_usage()
 
         self.assertEqual(
             list(DailyUsage.objects.values_list("day", flat=True)), [today - timedelta(days=3)]
@@ -266,17 +266,17 @@ class RequestRetentionCheckTests(SimpleTestCase):
                 if failing:
                     self.assertIsInstance(errors[0], Error)
                     self.assertIn("REQUEST_RETENTION_DAYS", errors[0].msg)
-                    self.assertIn("rollup", errors[0].hint)
+                    self.assertIn("aggregation", errors[0].hint)
 
     def test_is_registered(self):
         with override_settings(REQUEST_RETENTION_DAYS=2), self.assertRaises(SystemCheckError):
             call_command("check")
 
 
-class RollupSettingsTests(SimpleTestCase):
+class AggregationSettingsTests(SimpleTestCase):
     script = (
         "import sys, json; sys.path.insert(0, sys.argv[1]); from django.conf import settings; "
-        "entry = settings.CELERY_BEAT_SCHEDULE['roll-up-daily-usage']; s = entry['schedule']; "
+        "entry = settings.CELERY_BEAT_SCHEDULE['aggregate-daily-usage']; s = entry['schedule']; "
         "print(json.dumps([entry['task'], s._orig_minute, s._orig_hour, "
         "settings.USAGE_AGGREGATE_RETENTION_DAYS]))"
     )
@@ -284,10 +284,13 @@ class RollupSettingsTests(SimpleTestCase):
     def test_beat_schedule_and_retention_come_from_the_environment(self):
         chart_settings = Path(__file__).resolve().parents[3] / "charts" / "aqueduct" / "files"
         cases = (
-            ({}, ["aqueduct.celery.roll_up_daily_usage", "0", "2", None]),
+            ({}, ["aqueduct.celery.aggregate_daily_usage", "0", "2", None]),
             (
-                {"USAGE_ROLLUP_SCHEDULE": "30 1 * * *", "USAGE_AGGREGATE_RETENTION_DAYS": "400"},
-                ["aqueduct.celery.roll_up_daily_usage", "30", "1", 400],
+                {
+                    "USAGE_AGGREGATION_SCHEDULE": "30 1 * * *",
+                    "USAGE_AGGREGATE_RETENTION_DAYS": "400",
+                },
+                ["aqueduct.celery.aggregate_daily_usage", "30", "1", 400],
             ),
         )
         for settings_module, extra_path in (
@@ -297,7 +300,7 @@ class RollupSettingsTests(SimpleTestCase):
             for overrides, expected in cases:
                 with self.subTest(settings=settings_module, overrides=overrides):
                     env = os.environ.copy()
-                    env.pop("USAGE_ROLLUP_SCHEDULE", None)
+                    env.pop("USAGE_AGGREGATION_SCHEDULE", None)
                     env.pop("USAGE_AGGREGATE_RETENTION_DAYS", None)
                     env.update(DJANGO_SETTINGS_MODULE=settings_module, **overrides)
                     result = subprocess.run(
@@ -316,14 +319,14 @@ class RollupSettingsTests(SimpleTestCase):
         "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
     }
 )
-class RollupAdminTests(RoleWorld):
-    def test_superusers_can_view_but_not_edit_the_rollup(self):
+class AggregationAdminTests(RoleWorld):
+    def test_superusers_can_view_but_not_edit_the_aggregation(self):
         make_request(self.solo_key, at(DAY))
-        roll_up_usage(NOW)
+        aggregate_usage(NOW)
         self.client.force_login(User.objects.create_superuser("root", "root@example.com"))
         for name, obj in (
             ("dailyusage", DailyUsage.objects.get()),
-            ("rolledupday", RolledUpDay.objects.get()),
+            ("aggregatedday", AggregatedDay.objects.get()),
         ):
             with self.subTest(model=name):
                 change_url = reverse(f"admin:management_{name}_change", args=[obj.pk])

@@ -21,8 +21,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from gateway.tests.properties.strategies import calendar_days, times_of_day
+from management.usage_aggregation import GRACE, day_start, last_finished_day
 from management.usage_data import utc_midnight
-from management.usage_rollup import GRACE, day_start, last_finished_day
 from management.views.usage import _csv_text, bucket_starts, calendar_range
 
 DAY = timedelta(days=1)

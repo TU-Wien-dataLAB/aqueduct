@@ -262,7 +262,7 @@ class ThemesTests(unittest.TestCase):
             self.assertNotIn(name, names)
 
 
-class UsageRollupTests(unittest.TestCase):
+class UsageAggregationTests(unittest.TestCase):
     def env(self, values=None):
         resources = render(values)
         return {
@@ -270,17 +270,17 @@ class UsageRollupTests(unittest.TestCase):
             for name in ("test", "test-celery-worker", "test-celery-beat")
         }
 
-    def test_defaults_roll_up_at_two_and_keep_the_daily_usage(self):
+    def test_defaults_aggregate_at_two_and_keep_the_daily_usage(self):
         for name, env in self.env().items():
             with self.subTest(deployment=name):
-                self.assertIn({"name": "USAGE_ROLLUP_SCHEDULE", "value": "0 2 * * *"}, env)
+                self.assertIn({"name": "USAGE_AGGREGATION_SCHEDULE", "value": "0 2 * * *"}, env)
                 self.assertNotIn("USAGE_AGGREGATE_RETENTION_DAYS", {item["name"] for item in env})
 
     def test_schedule_and_retention_are_named_in_the_environment(self):
-        values = {"celery": {"usageRollupSchedule": "30 1 * * *", "usageAggregateRetentionDays": 400}}
+        values = {"celery": {"usageAggregationSchedule": "30 1 * * *", "usageAggregateRetentionDays": 400}}
         for name, env in self.env(values).items():
             with self.subTest(deployment=name):
-                self.assertIn({"name": "USAGE_ROLLUP_SCHEDULE", "value": "30 1 * * *"}, env)
+                self.assertIn({"name": "USAGE_AGGREGATION_SCHEDULE", "value": "30 1 * * *"}, env)
                 self.assertIn({"name": "USAGE_AGGREGATE_RETENTION_DAYS", "value": "400"}, env)
 
 

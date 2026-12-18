@@ -1,13 +1,13 @@
 """Property tests: reports read requests and the daily usage as one source.
 
-1. A report reads a day from the daily usage if the day is rolled up, fully inside the
+1. A report reads a day from the daily usage if the day is aggregated, fully inside the
    report's range and at least 3 days old (RAW_DAYS). It reads everything else from the
    requests. Minute and hour reports only read requests.
 2. Every request is counted exactly once, whichever of the two its day is read from. This
    holds per time bucket, model, key, team and org, for every viewer and time zone. The one
-   exception: a request added after its day was rolled up is not in the daily usage.
+   exception: a request added after its day was aggregated is not in the daily usage.
 3. Deleting old requests does not change a report over whole days, as long as their days
-   are rolled up.
+   are aggregated.
 4. A key's chart of the last week counts every request once. Its "last used" is the newest
    request ever sent with it, even after old requests are deleted.
 5. The Usage page widens the chosen time frame to whole UTC days. Its CSV export adds up to
@@ -44,8 +44,8 @@ from management.tests.properties.usage_world import (
     time_zones,
     utc_day,
 )
+from management.usage_aggregation import aggregate_usage, day_start
 from management.usage_data import RAW_DAYS, Period, Scope, usage_rows, utc_midnight
-from management.usage_rollup import day_start, roll_up_usage
 from management.views.requests import SPANS
 from management.views.tokens import add_week, last_used
 from management.views.usage import CSV_FIGURES, bucket_starts, usage_series
@@ -187,7 +187,7 @@ class SourceProperties(ReportWorld):
     @example(
         now=datetime(2024, 1, 10, 12, tzinfo=UTC),
         requests=[a_request("robot_key", days_ago=1)],
-        rolled_up_days_ago=set(),
+        aggregated_days_ago=set(),
         late_requests=[],
         start_point=(2, time.min),
         end_point=(0, time.min),
@@ -199,7 +199,7 @@ class SourceProperties(ReportWorld):
     @example(
         now=datetime(2024, 1, 10, 12, tzinfo=UTC),
         requests=[a_request("robot_key", days_ago=1)],
-        rolled_up_days_ago=set(),
+        aggregated_days_ago=set(),
         late_requests=[],
         start_point=(2, time.min),
         end_point=(0, time.min),
@@ -212,7 +212,7 @@ class SourceProperties(ReportWorld):
         self,
         now,
         requests,
-        rolled_up_days_ago,
+        aggregated_days_ago,
         late_requests,
         start_point,
         end_point,
@@ -224,11 +224,11 @@ class SourceProperties(ReportWorld):
         today = utc_day(now)
         start, end = sorted(moment(today, point) for point in (start_point, end_point))
         assume(start < end)
-        rolled_up = {today - timedelta(days=n) for n in rolled_up_days_ago}
+        aggregated = {today - timedelta(days=n) for n in aggregated_days_ago}
         scope, keys = self.scope(scope_name)
         in_time = self.send(today, requests)
-        self.roll_up(rolled_up)
-        # Requests that reach the raw rows after the rollup show which source a day reads.
+        self.aggregate(aggregated)
+        # Requests that reach the raw rows after the aggregation show which source a day reads.
         late = self.send(today, late_requests)
 
         with override_settings(TIME_ZONE=time_zone):
@@ -241,7 +241,7 @@ class SourceProperties(ReportWorld):
             and start <= request["timestamp"] < end
             and (
                 request in in_time
-                or not reads_aggregate(utc_day(request["timestamp"]), rolled_up, start, end, now)
+                or not reads_aggregate(utc_day(request["timestamp"]), aggregated, start, end, now)
             )
         ]
         self.assertEqual(summed(rows), self.report(counted, step, by))
@@ -261,13 +261,13 @@ class SourceProperties(ReportWorld):
         st.sampled_from([None, "key", "team", "org"]),
     )
     def test_minute_and_hour_reports_read_the_requests(
-        self, now, requests, rolled_up_days_ago, late_requests, start_point, end_point, step, by
+        self, now, requests, aggregated_days_ago, late_requests, start_point, end_point, step, by
     ):
         today = utc_day(now)
         start, end = sorted(moment(today, point) for point in (start_point, end_point))
         assume(start < end)
         sent = self.send(today, requests)
-        self.roll_up(today - timedelta(days=n) for n in rolled_up_days_ago)
+        self.aggregate(today - timedelta(days=n) for n in aggregated_days_ago)
         sent += self.send(today, late_requests)
 
         rows = usage_rows(Scope.everything(), Period.of(start, end, now, daily=False), step, by)
@@ -294,7 +294,7 @@ class SourceProperties(ReportWorld):
         self,
         now,
         requests,
-        since_rollup,
+        since_aggregation,
         failed_days_ago,
         retention_days,
         first_day_ago,
@@ -310,8 +310,8 @@ class SourceProperties(ReportWorld):
         assume(start < end)
         scope, keys = self.scope(scope_name)
         sent = self.send(today, requests)
-        # The last rollup ran a while ago, and some days failed: no rows, no mark.
-        roll_up_usage(now - since_rollup)
+        # The last aggregation ran a while ago, and some days failed: no rows, no mark.
+        aggregate_usage(now - since_aggregation)
         self.unmark(today - timedelta(days=n) for n in failed_days_ago)
 
         before = summed(usage_rows(scope, Period.of(start, end, now), step, by))
@@ -340,12 +340,12 @@ def counts(bars: list[dict]) -> list[int]:
 class KeyProperties(ReportWorld):
     @given(utc_moments, requests_sent, some_days, requests_sent)
     def test_a_keys_week_counts_each_request_once(
-        self, now, requests, rolled_up_days_ago, late_requests
+        self, now, requests, aggregated_days_ago, late_requests
     ):
         today = utc_day(now)
-        rolled_up = {today - timedelta(days=n) for n in rolled_up_days_ago}
+        aggregated = {today - timedelta(days=n) for n in aggregated_days_ago}
         in_time = self.send(today, requests)
-        self.roll_up(rolled_up)
+        self.aggregate(aggregated)
         late = self.send(today, late_requests)
         tokens = [getattr(self, key) for key in KEYS]
 
@@ -360,7 +360,7 @@ class KeyProperties(ReportWorld):
                     request["token"] == token and utc_day(request["timestamp"]) == day
                     for request in (
                         in_time
-                        if reads_aggregate(day, rolled_up, start, end, now)
+                        if reads_aggregate(day, aggregated, start, end, now)
                         else in_time + late
                     )
                 )
@@ -369,20 +369,20 @@ class KeyProperties(ReportWorld):
             self.assertEqual(counts(token.week), expected, token.name)
 
     @given(utc_moments, requests_sent, some_days, st.floats(min_value=0, max_value=DAYS_BACK + 1))
-    # Found by Hypothesis: the rollup of a day failed, so its requests outlived those of the
+    # Found by Hypothesis: the aggregation of a day failed, so its requests outlived those of the
     # day after it, and the older request was shown as the last use.
     @example(
         now=datetime(2024, 1, 10, 12, tzinfo=UTC),
         requests=[a_request("member_key", days_ago=5), a_request("member_key", days_ago=4)],
-        rolled_up_days_ago={4},
+        aggregated_days_ago={4},
         retention_days=3.0,
     )
     def test_last_used_is_the_newest_request_ever_sent(
-        self, now, requests, rolled_up_days_ago, retention_days
+        self, now, requests, aggregated_days_ago, retention_days
     ):
         today = utc_day(now)
         sent = self.send(today, requests)
-        self.roll_up(today - timedelta(days=n) for n in rolled_up_days_ago)
+        self.aggregate(today - timedelta(days=n) for n in aggregated_days_ago)
         self.retain(now, retention_days)
 
         found = dict(Token.objects.annotate(last_used=last_used()).values_list("id", "last_used"))
@@ -425,10 +425,10 @@ class UsagePageProperties(ReportWorld):
         st.sampled_from(["", "gpt-4.1-nano", "whisper-1"]),
     )
     def test_the_export_adds_up_to_the_totals_of_the_page(
-        self, now, requests, since_rollup, retention_days, viewer, span, key, model
+        self, now, requests, since_aggregation, retention_days, viewer, span, key, model
     ):
         self.send(utc_day(now), requests)
-        roll_up_usage(now - since_rollup)
+        aggregate_usage(now - since_aggregation)
         self.retain(now, retention_days)
         user, params = viewer
         params = {**params, "span": span, "model": model}

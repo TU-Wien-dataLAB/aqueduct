@@ -321,6 +321,7 @@ shared state, so every pod reports the same value: aggregate them with
 | `aqueduct_inflight_requests` | gauge | `model` | gateway-wide | Requests holding a concurrency slot of the model |
 | `aqueduct_model_concurrency_limit` | gauge | `model` | gateway-wide | Concurrent requests allowed for the model |
 | `aqueduct_requests_last_minute` | gauge | `model`, `status` | gateway-wide | Requests in the last 60 seconds by HTTP status code, `pending` while unfinished |
+| `aqueduct_usage_days_not_aggregated` | gauge | | gateway-wide | Finished UTC days, from the first aggregated one on, not yet aggregated into the daily usage |
 | `aqueduct_scrape_duration_seconds` | gauge | | per pod | Time spent collecting the Aqueduct metrics |
 
 The standard `process_*` and `python_*` metrics of the Prometheus client are
@@ -334,8 +335,16 @@ requests rejected before a request record exists. The pool counters count since
 the pod's pool started, and the pool metrics are left out when no connection
 pool is configured (SQLite).
 
+`aqueduct_usage_days_not_aggregated` is 0 while the daily usage aggregation keeps
+up; it can be 1 for a moment after 02:00 UTC, until that night's run is done.
+A day that fails to aggregate, or a night the run does not happen, adds one, and
+its requests are not deleted until the day is aggregated. Alert when it stays
+above 1, for example `max(aqueduct_usage_days_not_aggregated) > 1` for 1 hour.
+It is left out until the first aggregation has run.
+
 A scrape always answers `200`. If the database does not answer,
-`aqueduct_db_up` is 0 and `aqueduct_requests_last_minute` is left out; if Redis
+`aqueduct_db_up` is 0 and `aqueduct_requests_last_minute` and
+`aqueduct_usage_days_not_aggregated` are left out; if Redis
 does not answer, `aqueduct_redis_up` is 0 and `aqueduct_inflight_requests` is
 left out. A scrape takes at most one pool connection, waits for it at most
 `HEALTH_DB_TIMEOUT` seconds and gives it back before answering. PostgreSQL cancels

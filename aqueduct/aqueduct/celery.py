@@ -41,11 +41,8 @@ def delete_old_requests(self: object) -> None:
         day__in=AggregatedDay.objects.values("day")
     )
     count = aggregated.count()
-    held_back = old_requests.count() - count
     aggregated.delete()
     logger.info("Deleted %s requests older than %s days (before %s)", count, retention_days, cutoff)
-    if held_back:
-        logger.warning("Kept %s requests of days not yet aggregated", held_back)
 
 
 @app.task(bind=True, ignore_result=True)

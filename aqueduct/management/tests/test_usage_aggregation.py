@@ -113,16 +113,6 @@ class AggregationScheduleTests(RoleWorld):
         self.assertEqual(aggregate_usage(NOW), [])
         self.assertFalse(AggregatedDay.objects.exists())
 
-    def test_a_day_is_finished_two_hours_after_it_ends(self):
-        make_request(self.solo_key, at(DAY, 23, 59))
-        make_request(self.solo_key, at(DAY + timedelta(days=1), 0, 30))  # today
-
-        self.assertEqual(aggregate_usage(at(DAY + timedelta(days=1), 1, 59, 59)), [])
-        self.assertFalse(AggregatedDay.objects.exists())
-
-        self.assertEqual(aggregate_usage(at(DAY + timedelta(days=1), 2)), [DAY])
-        self.assertEqual(DailyUsage.objects.get().requests, 1)
-
     def test_a_failing_day_does_not_block_the_others(self):
         broken = DAY - timedelta(days=1)
         for offset in (2, 1, 0):

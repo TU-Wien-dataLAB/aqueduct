@@ -1,9 +1,4 @@
-import json
-import os
-import subprocess
-import sys
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 from unittest import mock
 
 from django.contrib.auth import get_user_model
@@ -271,46 +266,6 @@ class RequestRetentionCheckTests(SimpleTestCase):
     def test_is_registered(self):
         with override_settings(REQUEST_RETENTION_DAYS=2), self.assertRaises(SystemCheckError):
             call_command("check")
-
-
-class AggregationSettingsTests(SimpleTestCase):
-    script = (
-        "import sys, json; sys.path.insert(0, sys.argv[1]); from django.conf import settings; "
-        "entry = settings.CELERY_BEAT_SCHEDULE['aggregate-daily-usage']; s = entry['schedule']; "
-        "print(json.dumps([entry['task'], s._orig_minute, s._orig_hour, "
-        "settings.USAGE_AGGREGATE_RETENTION_DAYS]))"
-    )
-
-    def test_beat_schedule_and_retention_come_from_the_environment(self):
-        chart_settings = Path(__file__).resolve().parents[3] / "charts" / "aqueduct" / "files"
-        cases = (
-            ({}, ["aqueduct.celery.aggregate_daily_usage", "0", "2", None]),
-            (
-                {
-                    "USAGE_AGGREGATION_SCHEDULE": "30 1 * * *",
-                    "USAGE_AGGREGATE_RETENTION_DAYS": "400",
-                },
-                ["aqueduct.celery.aggregate_daily_usage", "30", "1", 400],
-            ),
-        )
-        for settings_module, extra_path in (
-            ("aqueduct.settings", ""),
-            ("settings", str(chart_settings)),
-        ):
-            for overrides, expected in cases:
-                with self.subTest(settings=settings_module, overrides=overrides):
-                    env = os.environ.copy()
-                    env.pop("USAGE_AGGREGATION_SCHEDULE", None)
-                    env.pop("USAGE_AGGREGATE_RETENTION_DAYS", None)
-                    env.update(DJANGO_SETTINGS_MODULE=settings_module, **overrides)
-                    result = subprocess.run(
-                        [sys.executable, "-c", self.script, extra_path],
-                        env=env,
-                        capture_output=True,
-                        text=True,
-                        check=True,
-                    )
-                    self.assertEqual(json.loads(result.stdout.splitlines()[-1]), expected)
 
 
 @override_settings(

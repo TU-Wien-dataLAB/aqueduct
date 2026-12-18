@@ -539,6 +539,44 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
         await request_log.arefresh_from_db()
         self.assertEqual(request_log.status_code, 200)
 
+    def test_estimate_input_tokens_counts_responses_tools(self) -> None:
+        """A Responses request carries its tool schemas as input tokens too.
+
+        The chat branch has always counted them; leaving them out of this branch
+        under-reports an aborted stream by the whole tool schema, which is the
+        usage the rate limiter then never sees.
+        """
+        from gateway.response_type import _count_text_tokens, _estimate_input_tokens
+
+        tools = [
+            {
+                "type": "function",
+                "name": "get_weather",
+                "description": "Get the weather for a city",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+            }
+        ]
+        body = {
+            "instructions": "You are a helpful assistant.",
+            "input": "What is the weather in Vienna?",
+            "tools": tools,
+        }
+
+        with_tools = _estimate_input_tokens(body)
+        without_tools = _estimate_input_tokens(
+            {key: value for key, value in body.items() if key != "tools"}
+        )
+
+        self.assertGreater(with_tools, without_tools)
+        self.assertEqual(
+            with_tools,
+            _count_text_tokens(
+                "You are a helpful assistant.\n"
+                "What is the weather in Vienna?\n"
+                + json.dumps(tools, separators=(",", ":"))
+            ),
+        )
+
     def test_estimate_input_tokens_logs_warning_on_failure(self) -> None:
         from gateway.response_type import _estimate_input_tokens
 

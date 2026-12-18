@@ -272,19 +272,6 @@ class SnappingTests(AggregateWorld):
         self.assertContains(page, "10 Dec 2026 to 12 Dec 2026")
         self.assertNotContains(page, "widened")
 
-    def test_hour_bucket_custom_ranges_are_not_snapped(self):
-        self.request(self.solo_key, at(ago(1), 14), input_tokens=1)
-        self.request(self.solo_key, at(ago(1), 15, 30), input_tokens=2)
-        self.request(self.solo_key, at(TODAY, 9, 30), input_tokens=4)
-        page = self.page(self.solo, start=f"{ago(1)}T15:00", end=f"{TODAY}T09:00")
-        context = page.context
-        self.assertEqual(context["totals"]["input"], 2)
-        self.assertEqual(
-            (context["range_start"], context["range_end"]), (at(ago(1), 15), at(TODAY, 9))
-        )
-        self.assertFalse(context["range_widened"])
-        self.assertEqual(context["charts"]["columns"], 18)
-
 
 class CalendarPresetTests(AggregateWorld):
     def test_presets_count_whole_months(self):

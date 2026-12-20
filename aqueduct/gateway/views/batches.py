@@ -49,9 +49,9 @@ async def batches(
 
         batch_objects = [
             b.model.model_dump()
-            async for b in batch_qs.order_by("-created_at").select_related(
-                "input_file", "output_file", "error_file"
-            )
+            async for b in batch_qs.order_by("-created_at")
+            .select_related("input_file", "output_file", "error_file")
+            .defer("input_file__preview", "output_file__preview", "error_file__preview")
         ]
 
         return RawJsonResponse(
@@ -149,11 +149,11 @@ async def batch(
     """
     try:
         if token.service_account:
-            batch_obj = await Batch.objects.select_related("input_file").aget(
+            batch_obj = await Batch.objects.select_related("input_file", "token").aget(
                 id=batch_id, token__service_account__team=token.service_account.team
             )
         else:
-            batch_obj = await Batch.objects.select_related("input_file").aget(
+            batch_obj = await Batch.objects.select_related("input_file", "token").aget(
                 id=batch_id, token__user=token.user
             )
     except Batch.DoesNotExist:
@@ -169,13 +169,14 @@ async def batch(
     if remote_batch is None:
         return error_response("Batch not found.", param="batch_id", status=404)
 
-    # Create local FileObject records for output/error files if missing
-    # (inherit ownership from input_file token)
+    # Create local FileObject records for output/error files if missing,
+    # owned by the batch's token so everyone who sees the batch can preview them.
+    owner_token = batch_obj.token or token
     output_file_obj = await sync_batch_file_if_needed(
-        remote_batch.output_file_id, token, client, batch_obj, "output_file"
+        remote_batch.output_file_id, owner_token, client, batch_obj, "output_file"
     )
     error_file_obj = await sync_batch_file_if_needed(
-        remote_batch.error_file_id, token, client, batch_obj, "error_file"
+        remote_batch.error_file_id, owner_token, client, batch_obj, "error_file"
     )
 
     # Ensure file IDs in the response data match our local records

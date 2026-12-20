@@ -32,7 +32,7 @@
                             <td class="whitespace-nowrap max-md:hidden">{% include "management/_expires.html" with at=file.expires_dt %}</td>
                             <td>
                                 <div class="flex justify-end gap-1">
-                                    {% with dialog_id="preview-"|add:file.id %}{% include "management/_preview.html" with name=file.filename text=file.preview more=file.num_lines %}{% endwith %}
+                                    {% url 'file_preview' file.id as preview_url %}{% with dialog_id="preview-"|add:file.id %}{% include "management/_preview.html" with name=file.filename url=preview_url %}{% endwith %}
                                     {% if file.token_id in manageable_token_ids %}
                                     {% blocktranslate with name=file.filename asvar question %}Delete {{ name }}?{% endblocktranslate %}
                                     {% translate "Batches that use it as input are deleted with it. This cannot be undone." as detail %}

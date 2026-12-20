@@ -1,6 +1,6 @@
 from .auth import SSOTemplateView, check_tos
 from .batches import BatchCancelView, UserBatchesView
-from .files import FileDeleteView, UserFilesView
+from .files import FileDeleteView, FilePreviewView, UserFilesView
 from .mcp_servers import MCPServersView
 from .models import ModelListView
 from .org import OrgLimitsEditView, OrgSwitchView, OrgView

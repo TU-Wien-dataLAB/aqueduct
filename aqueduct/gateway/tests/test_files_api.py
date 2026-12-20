@@ -4,14 +4,21 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import SimpleTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from openai.types import FileObject
 
 from aqueduct.celery import delete_expired_files_and_batches
 from gateway.config import get_router_config
-from gateway.decorators.files import extract_preview
+from gateway.decorators.files import (
+    PREVIEW_MAX_CHARS,
+    PREVIEW_MAX_LINE_CHARS,
+    PREVIEW_TRUNCATED_MARKER,
+    extract_preview,
+)
 from gateway.tests.utils import _build_chat_headers
 from gateway.tests.utils.base import GatewayFilesTestCase
 from management.models import (
@@ -294,10 +301,69 @@ class TestFilesAPI(GatewayFilesTestCase):
         now_ts = int(timezone.now().timestamp())
         past_ts = int(expires_ts - timedelta(days=8).total_seconds())
         self.assertLess(past_ts, now_ts)
-        FileObjectModel.objects.filter(id=file_id).update(expires_at=past_ts)
-        delete_expired_files_and_batches()
-        # record removed
+        FileObjectModel.objects.filter(id=file_id).update(expires_at=past_ts, preview="p" * 4096)
+        with CaptureQueriesContext(connection) as queries:
+            delete_expired_files_and_batches()
+        # record removed without loading preview
         self.assertFalse(FileObjectModel.objects.filter(id=file_id).exists())
+        file_selects = [
+            q["sql"]
+            for q in queries
+            if q["sql"].lstrip().upper().startswith("SELECT")
+            and "management_fileobject" in q["sql"]
+        ]
+        self.assertTrue(file_selects)
+        for sql in file_selects:
+            self.assertNotIn('"preview"', sql)
+
+    def test_batch_upload_with_very_long_lines_caps_stored_preview(self):
+        """End-to-end batch upload with very long lines stores a preview within the cap."""
+        lines = [
+            json.dumps({"custom_id": f"req-{i}", "body": {"prompt": "a" * 20_000}})
+            for i in range(12)
+        ]
+        content = ("\n".join(lines) + "\n").encode("utf-8")
+        upload_file = SimpleUploadedFile("long.jsonl", content, content_type="application/jsonl")
+
+        response = self.client.post(
+            self.url_files, {"file": upload_file, "purpose": "batch"}, headers=self.headers
+        )
+        self.assertEqual(response.status_code, 200, f"Upload failed: {response.json()}")
+
+        file_obj = FileObjectModel.objects.get(id=response.json()["id"])
+        self.assertTrue(file_obj.preview)
+        self.assertLessEqual(len(file_obj.preview), PREVIEW_MAX_CHARS)
+        preview_lines = file_obj.preview.splitlines()
+        self.assertEqual(len(preview_lines), 10)
+        for line in preview_lines:
+            self.assertLessEqual(len(line), PREVIEW_MAX_LINE_CHARS)
+            self.assertTrue(line.endswith(PREVIEW_TRUNCATED_MARKER))
+
+    def test_list_files_defers_preview_column(self):
+        """GET /files does not select FileObject.preview."""
+        FileObjectModel.objects.create(
+            id="file-defer-preview",
+            bytes=128,
+            created_at=1741476542,
+            filename="defer.jsonl",
+            purpose="batch",
+            token=self.token,
+            preview="p" * 4096,
+        )
+
+        with CaptureQueriesContext(connection) as queries:
+            resp = self.client.get(self.url_files, headers=self.headers)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual([f["id"] for f in resp.json()["data"]], ["file-defer-preview"])
+        file_selects = [
+            q["sql"]
+            for q in queries
+            if q["sql"].lstrip().upper().startswith("SELECT")
+            and "management_fileobject" in q["sql"]
+        ]
+        self.assertTrue(file_selects)
+        for sql in file_selects:
+            self.assertNotIn('"preview"', sql)
 
     def test_batch_duplicate_custom_ids(self):
         bad = SimpleUploadedFile(

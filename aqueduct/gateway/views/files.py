@@ -152,12 +152,14 @@ async def files(
         if token.service_account:
             qs = (
                 FileObject.objects.filter(token__service_account__team=token.service_account.team)
+                .defer("preview")
                 .order_by("-created_at")
                 .select_related("token")
             )
         else:
             qs = (
                 FileObject.objects.filter(token__user=token.user)
+                .defer("preview")
                 .order_by("-created_at")
                 .select_related("token")
             )

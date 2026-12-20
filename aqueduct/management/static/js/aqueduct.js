@@ -69,10 +69,35 @@
     navigator.clipboard.writeText(text).then(() => report(true), () => report(false));
   }
 
+  function openPreview(button) {
+    const dialog = document.getElementById(button.dataset.previewDialog);
+    if (!dialog) return;
+    dialog.showModal();
+    const pre = dialog.querySelector('[data-preview-url]');
+    if (!pre || pre.dataset.previewState === 'loaded' || pre.dataset.previewState === 'loading') return;
+    pre.dataset.previewState = 'loading';
+    pre.textContent = pre.dataset.previewLoading || 'Loading…';
+    fetch(pre.dataset.previewUrl, { credentials: 'same-origin', headers: { Accept: 'text/plain' } })
+      .then((response) => {
+        if (!response.ok || response.redirected) throw new Error(response.statusText);
+        return response.text();
+      })
+      .then((text) => {
+        pre.dataset.previewState = 'loaded';
+        pre.textContent = text || pre.dataset.previewEmpty || 'No preview.';
+      })
+      .catch(() => {
+        delete pre.dataset.previewState;
+        pre.textContent = pre.dataset.previewError || 'Could not load preview.';
+      });
+  }
+
   document.addEventListener('click', (event) => {
     if (event.target.closest('[data-toggle-theme]')) toggleTheme();
     const copyButton = event.target.closest('[data-copy], [data-copy-from]');
     if (copyButton) copy(copyButton);
+    const previewButton = event.target.closest('[data-preview-dialog]');
+    if (previewButton) openPreview(previewButton);
     const dismissButton = event.target.closest('[data-dismiss]');
     if (dismissButton) dismissButton.parentElement.remove();
   });

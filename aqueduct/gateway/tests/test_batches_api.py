@@ -3,12 +3,23 @@ import json
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from gateway.tests.utils import _build_chat_headers
 from gateway.tests.utils.base import GatewayBatchesTestCase
 from management.models import Batch as BatchModel
-from management.models import BatchStatus, FileObject, Org, ServiceAccount, Team, Token, UserProfile
+from management.models import (
+    BatchStatus,
+    FileObject,
+    Org,
+    ServiceAccount,
+    Team,
+    TeamMembership,
+    Token,
+    UserProfile,
+)
 from mock_api.mock_configs import MockConfig
 
 User = get_user_model()
@@ -143,6 +154,53 @@ class TestBatchesAPI(GatewayBatchesTestCase):
         self.assertEqual(data[0]["id"], b1.id)
         self.assertEqual(data[0]["output_file_id"], f_out.id)
         self.assertEqual(data[0]["error_file_id"], f_err.id)
+
+    def test_list_batches_defers_file_previews(self):
+        """GET /batches does not select preview columns from joined FileObject rows."""
+        token1 = Token.objects.get(pk=1)
+        fid = self._create_jsonl_file()
+        now = 1773058900
+        f_out = FileObject.objects.create(
+            id="file-defer-output",
+            bytes=100,
+            created_at=now,
+            filename="output.jsonl",
+            purpose="batch_output",
+            token=token1,
+            preview="o" * 4096,
+        )
+        f_err = FileObject.objects.create(
+            id="file-defer-error",
+            bytes=50,
+            created_at=now,
+            filename="error.jsonl",
+            purpose="batch_output",
+            token=token1,
+            preview="e" * 4096,
+        )
+        BatchModel.objects.create(
+            completion_window="24h",
+            created_at=now,
+            endpoint=self.url_chat,
+            id="batch-defer-preview",
+            input_file_id=fid,
+            output_file=f_out,
+            error_file=f_err,
+            status=BatchStatus.COMPLETED,
+            token=token1,
+        )
+
+        with CaptureQueriesContext(connection) as queries:
+            resp = self.client.get("/batches", headers=self.headers)
+        self.assertEqual(resp.status_code, 200)
+        batch_selects = [
+            q["sql"]
+            for q in queries
+            if q["sql"].lstrip().upper().startswith("SELECT") and "management_batch" in q["sql"]
+        ]
+        self.assertTrue(batch_selects)
+        for sql in batch_selects:
+            self.assertNotIn("preview", sql)
 
     def test_max_user_batches_limit(self):
         """POST /batches should enforce MAX_USER_BATCHES and reject the fourth batch."""
@@ -445,6 +503,87 @@ class TestBatchesServiceAccountAPI(GatewayBatchesTestCase):
         self.assertEqual(resp.status_code, 200)
         batch = BatchModel.objects.get(id=batch_id)
         self.assertEqual(batch.token, token1)
+
+    def test_sync_batch_output_and_error_files_inherit_batch_token_ownership(self):
+        """Output/error files synced on GET /batches/{id} belong to the batch's token."""
+        headers1, headers2, _sa1, _sa2, token1, _token2 = self._setup_two_sa_tokens_same_team()
+        file_id = self._create_jsonl_file(name="sa1-sync", headers=headers1)
+        resp = self.client.post(
+            "/batches",
+            data=json.dumps(
+                {"input_file_id": file_id, "completion_window": "24h", "endpoint": self.url_chat}
+            ),
+            headers=headers1,
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        batch_id = resp.json()["id"]
+
+        out_id = "file-synced-output-1"
+        err_id = "file-synced-error-1"
+        now = 1773058900
+        batch_mock = MockConfig(
+            response_data={
+                "id": batch_id,
+                "object": "batch",
+                "endpoint": self.url_chat,
+                "input_file_id": file_id,
+                "completion_window": "24h",
+                "status": "completed",
+                "created_at": now,
+                "output_file_id": out_id,
+                "error_file_id": err_id,
+                "request_counts": {"total": 2, "completed": 1, "failed": 1},
+            }
+        )
+        out_mock = MockConfig(
+            response_data={
+                "id": out_id,
+                "object": "file",
+                "bytes": 64,
+                "created_at": now,
+                "filename": "output.jsonl",
+                "purpose": "batch_output",
+                "status": "processed",
+            }
+        )
+        err_mock = MockConfig(
+            response_data={
+                "id": err_id,
+                "object": "file",
+                "bytes": 32,
+                "created_at": now,
+                "filename": "error.jsonl",
+                "purpose": "batch_output",
+                "status": "processed",
+            }
+        )
+
+        # Retrieve first via the user's personal token (same user as SA token1),
+        # then via the second SA token on the same team.
+        with (
+            self.mock_server.patch_external_api(f"batches/{batch_id}", batch_mock),
+            self.mock_server.patch_external_api(f"files/{out_id}", out_mock),
+            self.mock_server.patch_external_api(f"files/{err_id}", err_mock),
+        ):
+            personal_resp = self.client.get(f"/batches/{batch_id}", headers=self.headers)
+            self.assertEqual(personal_resp.status_code, 200)
+            sa2_resp = self.client.get(f"/batches/{batch_id}", headers=headers2)
+            self.assertEqual(sa2_resp.status_code, 200)
+
+        out_file = FileObject.objects.get(id=out_id)
+        err_file = FileObject.objects.get(id=err_id)
+        self.assertEqual(out_file.token_id, token1.id)
+        self.assertEqual(err_file.token_id, token1.id)
+
+        # A teammate on team Whale can open both preview dialogs without 404.
+        team = Team.objects.get(name="Whale")
+        teammate = User.objects.create_user(username="WhaleTeammate", email="mate@whale.test")
+        profile = UserProfile.objects.create(user=teammate, org=team.org)
+        TeamMembership.objects.create(user_profile=profile, team=team)
+        self.client.force_login(teammate)
+        self.assertEqual(self.client.get(reverse("file_preview", args=[out_id])).status_code, 200)
+        self.assertEqual(self.client.get(reverse("file_preview", args=[err_id])).status_code, 200)
 
     def test_cancel_batch_sa_team_scope(self):
         """SA token can cancel a batch created by another SA token on the same team."""

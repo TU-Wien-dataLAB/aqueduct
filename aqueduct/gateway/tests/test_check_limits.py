@@ -23,6 +23,7 @@ from gateway.decorators.limits import (
     RedisConcurrencyLimiter,
     check_model_concurrency_limits,
     check_token_concurrency_limits,
+    format_retry_after,
     model_concurrency_key,
     model_concurrency_limit,
     token_concurrency_key,
@@ -46,6 +47,9 @@ class TokenRateLimitTest(ChatCompletionsBase):
         # bucket counts from a previous test in the same minute/hour/day don't
         # bleed into this one (DB transaction rollback no longer resets them).
         cache.clear()
+        self.token_name = Token.objects.get(
+            key_hash=Token._hash_key(self.AQUEDUCT_ACCESS_TOKEN)
+        ).name
 
     def tearDown(self):
         cache.clear()
@@ -157,21 +161,9 @@ class TokenRateLimitTest(ChatCompletionsBase):
         retry_after = int(response2.headers["Retry-After"])
         self.assertGreaterEqual(retry_after, 1)
         self.assertLessEqual(retry_after, 60)
-        # Optionally, check error message
-        try:
-            error_json = response2.json()
-        except Exception:
-            # If not JSON, just check content
-            self.assertTrue(
-                "rate limit" in response2.content.decode().lower()
-                or "429" in response2.content.decode(),
-                f"Expected rate limit error message, got: {response2.content}",
-            )
-        else:
-            self.assertTrue(
-                "rate limit" in str(error_json).lower() or "429" in str(error_json),
-                f"Expected rate limit error message, got: {error_json}",
-            )
+        error = response2.json()["error"]
+        self.assertEqual(error["code"], "key_rate_limit_exceeded", error)
+        self.assertTrue(error["message"].startswith(f"API key '{self.token_name}'"), error)
 
     def test_org_rate_limit_requests_per_minute(self):
         """
@@ -359,10 +351,11 @@ class TokenRateLimitTest(ChatCompletionsBase):
         retry_after = blocked.headers["Retry-After"]
         self.assertEqual(
             blocked.json()["error"]["message"],
-            f"Rate limit exceeded. Request limit (1/min) (Retry after {retry_after}s), "
-            f"Input token limit (1/min) (Retry after {retry_after}s), "
-            f"Output token limit (1/min) (Retry after {retry_after}s).",
+            f"API key '{self.token_name}' has reached its own limits: 1 request per minute, "
+            f"1 input token per minute, 1 output token per minute. "
+            f"Retry after {retry_after}s.",
         )
+        self.assertEqual(blocked.json()["error"]["code"], "key_rate_limit_exceeded")
 
     def test_rate_limit_message_lists_each_exceeded_limit(self):
         self._setup_limits("org", "requests_per_minute", 1)
@@ -375,8 +368,8 @@ class TokenRateLimitTest(ChatCompletionsBase):
         retry_after = blocked.headers["Retry-After"]
         self.assertEqual(
             blocked.json()["error"]["message"],
-            f"Rate limit exceeded. Request limit (1/min) (Retry after {retry_after}s), "
-            f"Output token limit (1/min) (Retry after {retry_after}s).",
+            f"API key '{self.token_name}' has reached its own limits: 1 request per minute, "
+            f"1 output token per minute. Retry after {retry_after}s.",
         )
 
     @patch("gateway.rate_limiting.get_model_request_limit_multiplier", return_value=2.0)
@@ -410,7 +403,8 @@ class TokenRateLimitTest(ChatCompletionsBase):
         retry_after = response7.headers["Retry-After"]
         self.assertEqual(
             response7.json()["error"]["message"],
-            f"Rate limit exceeded. Request limit (6/min) (Retry after {retry_after}s).",
+            f"API key '{self.token_name}' has reached its own limit: 6 requests per minute. "
+            f"Retry after {retry_after}s.",
         )
 
     @patch("gateway.rate_limiting.get_model_request_limit_multiplier", return_value=0.5)
@@ -440,7 +434,26 @@ class TokenRateLimitTest(ChatCompletionsBase):
         retry_after = response3.headers["Retry-After"]
         self.assertEqual(
             response3.json()["error"]["message"],
-            f"Rate limit exceeded. Request limit (1.5/min) (Retry after {retry_after}s).",
+            f"API key '{self.token_name}' has reached its own limit: 1.5 requests per minute. "
+            f"Retry after {retry_after}s.",
+        )
+
+    def test_rate_limit_message_shows_long_waits_in_hours(self):
+        """A day limit's wait is shown in hours; the Retry-After header stays in seconds."""
+        self._setup_limits("token", "requests_per_minute", 100)
+        exceeded = [("4500 requests per day", 46238), ("100 output tokens per minute", 12)]
+        with patch("gateway.decorators.limits.check_and_reserve", return_value=(False, exceeded)):
+            blocked = self._send_chat_completion(self.MESSAGES, max_completion_tokens=5)
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(blocked["Retry-After"], "46238")
+        self.assertEqual(
+            blocked.json()["error"],
+            {
+                "message": f"API key '{self.token_name}' has reached its own limits: "
+                "4500 requests per day, 100 output tokens per minute. Retry after 12h 51m.",
+                "type": "rate_limit_error",
+                "code": "key_rate_limit_exceeded",
+            },
         )
 
     def test_rate_limited_request_is_logged(self):
@@ -512,7 +525,17 @@ class TokenConcurrentRequestsLimitTest(ChatCompletionsBase):
         blocked = await self._send_chat_completion_streaming(self.MESSAGES, max_completion_tokens=5)
 
         self.assertEqual(blocked.status_code, 429)
-        self.assertIn("sent too many concurrent requests", blocked.json()["error"]["message"])
+        self.assertEqual(blocked["Retry-After"], "10")
+        token = await Token.objects.aget(key_hash=Token._hash_key(self.AQUEDUCT_ACCESS_TOKEN))
+        self.assertEqual(
+            blocked.json()["error"],
+            {
+                "message": f"API key '{token.name}' already has {limit} requests in progress, "
+                "its limit. Retry after one finishes.",
+                "type": "rate_limit_error",
+                "code": "key_concurrency_limit_exceeded",
+            },
+        )
 
         # 3. Only now consume the open streams. This should release every held spot.
         await asyncio.gather(*(_read_streaming_response_lines(resp) for resp in responses_ok))
@@ -567,7 +590,7 @@ class TokenConcurrentRequestsLimitTest(ChatCompletionsBase):
         )
 
         self.assertEqual(blocked.status_code, 429)
-        self.assertIn("too many concurrent requests", blocked.json()["error"]["message"])
+        self.assertEqual(blocked.json()["error"]["code"], "key_concurrency_limit_exceeded")
 
         # 3. The user sends a request with the other token; it should pass.
         req_2 = self._build_chat_completion_request(self.MESSAGES, stream=False)
@@ -623,9 +646,15 @@ class ModelConcurrentRequestsLimitTest(ChatCompletionsBase):
         # 2. The next request to the same model is over the per-model limit -> 429.
         blocked = await self._send_chat_completion_streaming(self.MESSAGES, max_completion_tokens=5)
         self.assertEqual(blocked.status_code, 429)
-        self.assertIn(
-            f"Too many concurrent requests for model {self.model}",
-            blocked.json()["error"]["message"],
+        self.assertEqual(blocked["Retry-After"], "10")
+        self.assertEqual(
+            blocked.json()["error"],
+            {
+                "message": f"Model '{self.model}' has reached its shared limit of {limit} "
+                "requests in progress across all users. Retry after 10s.",
+                "type": "rate_limit_error",
+                "code": "model_concurrency_limit_exceeded",
+            },
         )
 
         # 3. Consuming the open streams releases every held slot.
@@ -662,7 +691,7 @@ class ModelConcurrentRequestsLimitTest(ChatCompletionsBase):
         req_2["headers"] = _build_chat_headers(token_value_2)
         blocked = await self.async_client.post(**req_2, content_type="application/json")
         self.assertEqual(blocked.status_code, 429)
-        self.assertIn("Too many concurrent requests for model", blocked.json()["error"]["message"])
+        self.assertEqual(blocked.json()["error"]["code"], "model_concurrency_limit_exceeded")
 
         # 3. Requests to a different model are not blocked.
         req_3 = self._build_chat_completion_request(self.MESSAGES, stream=True)
@@ -690,9 +719,7 @@ class ModelConcurrentRequestsLimitTest(ChatCompletionsBase):
                 self.MESSAGES, max_completion_tokens=5
             )
             self.assertEqual(blocked.status_code, 429)
-            self.assertIn(
-                "Too many concurrent requests for model", blocked.json()["error"]["message"]
-            )
+            self.assertEqual(blocked.json()["error"]["code"], "model_concurrency_limit_exceeded")
 
             # Release the held stream.
             await _read_streaming_response_lines(first)
@@ -721,7 +748,7 @@ class ModelConcurrentRequestsLimitTest(ChatCompletionsBase):
         )
         blocked = await self.async_client.post(**req, content_type="application/json")
         self.assertEqual(blocked.status_code, 429)
-        self.assertIn("Too many concurrent requests for model", blocked.json()["error"]["message"])
+        self.assertEqual(blocked.json()["error"]["code"], "model_concurrency_limit_exceeded")
 
         await asyncio.gather(*(_read_streaming_response_lines(r) for r in held_streams))
 
@@ -1150,6 +1177,24 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                 # Also clean up on the pre-fix implementation, where close leaks.
                 _ = [chunk async for chunk in response.streaming_content]
                 await redis.aclose()
+
+
+class FormatRetryAfterTest(SimpleTestCase):
+    def test_seconds_under_two_minutes(self):
+        self.assertEqual(format_retry_after(1), "1s")
+        self.assertEqual(format_retry_after(12), "12s")
+        self.assertEqual(format_retry_after(119), "119s")
+
+    def test_minutes_and_seconds_under_an_hour(self):
+        self.assertEqual(format_retry_after(120), "2m")
+        self.assertEqual(format_retry_after(200), "3m 20s")
+        self.assertEqual(format_retry_after(3599), "59m 59s")
+
+    def test_hours_and_minutes_rounded_up(self):
+        self.assertEqual(format_retry_after(3600), "1h")
+        self.assertEqual(format_retry_after(3601), "1h 1m")
+        self.assertEqual(format_retry_after(46238), "12h 51m")
+        self.assertEqual(format_retry_after(86400), "24h")
 
 
 @override_settings(AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT=7)

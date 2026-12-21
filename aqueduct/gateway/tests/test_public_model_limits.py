@@ -65,7 +65,15 @@ class PublicModelLimitTests(GatewayIntegrationTestCase):
             )
             self.assertEqual(response.status_code, 429)
             self.assertEqual(response["Retry-After"], "15")
-            self.assertIn("(Retry after 15s)", response.json()["error"]["message"])
+            self.assertEqual(
+                response.json()["error"],
+                {
+                    "message": "Model 'text-embedding-ada-002' has reached its shared limit of "
+                    "1 request per minute across all users. Retry after 15s.",
+                    "type": "rate_limit_error",
+                    "code": "model_rate_limit_exceeded",
+                },
+            )
             upstream.assert_not_awaited()
 
     def test_rate_limited_request_is_logged(self):

@@ -24,6 +24,7 @@ AQUEDUCT_FAMILIES = {
     "aqueduct_redis_up",
     "aqueduct_inflight_requests",
     "aqueduct_model_concurrency_limit",
+    "aqueduct_model_rpm_limit",
     "aqueduct_requests_last_minute",
     "aqueduct_scrape_duration_seconds",
 }
@@ -196,6 +197,21 @@ class MetricsEndpointTests(GatewayIntegrationTestCase):
         self.assertEqual(
             scrape.samples("aqueduct_inflight_requests"), {("limited",): 0, ("default",): 0}
         )
+
+    def test_rpm_limit_only_for_models_with_one(self):
+        config = {
+            "model_list": [
+                {"model_name": "limited", "model_info": {"id": "limited", "rpm": 120}},
+                {"model_name": "unlimited", "model_info": {"id": "unlimited"}},
+            ]
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "router_config.yaml"
+            path.write_text(yaml.safe_dump(config))
+            with override_settings(LITELLM_ROUTER_CONFIG_FILE_PATH=path):
+                scrape = self.scrape_ok()
+
+        self.assertEqual(scrape.samples("aqueduct_model_rpm_limit"), {("limited",): 120})
 
     def test_redis_down_leaves_out_inflight_requests(self):
         self.redis.connection_pool.connection_kwargs["server"].connected = False

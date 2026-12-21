@@ -25,7 +25,7 @@ from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 from prometheus_client.metrics_core import Metric
 from prometheus_client.registry import Collector
 
-from gateway.config import get_router_config
+from gateway.config import get_model_rpm, get_router_config
 from gateway.decorators import limits
 from management.models import Request
 
@@ -225,6 +225,17 @@ def _collect() -> Iterator[Metric]:
     for model in models:
         limit.add_metric([model], limits.model_concurrency_limit(model))
     yield limit
+
+    rpm_limit = GaugeMetricFamily(
+        "aqueduct_model_rpm_limit",
+        f"Requests per minute allowed for the model, if it has a limit. {GATEWAY_WIDE}",
+        labels=["model"],
+    )
+    for model in models:
+        rpm = get_model_rpm(model)
+        if rpm is not None:
+            rpm_limit.add_metric([model], rpm)
+    yield rpm_limit
 
 
 class AqueductCollector(Collector):

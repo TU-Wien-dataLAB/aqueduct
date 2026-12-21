@@ -320,6 +320,7 @@ shared state, so every pod reports the same value: aggregate them with
 | `aqueduct_db_pool_wait_seconds_total` | counter | | per pod | Time spent waiting for pool connections |
 | `aqueduct_inflight_requests` | gauge | `model` | gateway-wide | Requests holding a concurrency slot of the model |
 | `aqueduct_model_concurrency_limit` | gauge | `model` | gateway-wide | Concurrent requests allowed for the model |
+| `aqueduct_model_rpm_limit` | gauge | `model` | gateway-wide | Requests per minute allowed for the model (`model_info.rpm`); only models with a limit |
 | `aqueduct_requests_last_minute` | gauge | `model`, `status` | gateway-wide | Requests in the last 60 seconds by HTTP status code, `pending` while unfinished |
 | `aqueduct_scrape_duration_seconds` | gauge | | per pod | Time spent collecting the Aqueduct metrics |
 

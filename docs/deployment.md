@@ -75,10 +75,10 @@ run. `kubectl describe pod <pod> -n <namespace>` typically reports `MountVolume.
 missing Secret or a missing key in the event text. The chart performs no Secret lookup and has no optional mount
 fallback.
 
-### Remove manual CA environment entries before upgrading
+### Remove manual CA environment entries before enabling `trustedCa`
 
 When `trustedCa` is enabled, explicit `REQUESTS_CA_BUNDLE` or `SSL_CERT_FILE` entries conflict with the managed
-values. Before upgrading or enabling the feature, remove both names from all of these values lists:
+values. Before enabling `trustedCa`, remove both names from all of these values lists:
 
 - `env`
 - `web.extraEnv`

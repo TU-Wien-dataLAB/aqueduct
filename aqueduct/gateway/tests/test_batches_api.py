@@ -1,4 +1,5 @@
 import json
+from contextlib import ExitStack
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -202,6 +203,46 @@ class TestBatchesAPI(GatewayBatchesTestCase):
         for sql in batch_selects:
             self.assertNotIn("preview", sql)
 
+    def test_list_batches_shows_upstream_status_of_running_batch(self):
+        """GET /batches reports the upstream status of a batch that was running (#271)."""
+        token = Token.objects.get(pk=1)
+        fid = self._create_jsonl_file()
+        BatchModel.objects.create(
+            completion_window="24h",
+            created_at=1773058900,
+            endpoint=self.url_chat,
+            id="batch-finished-upstream",
+            input_file_id=fid,
+            status=BatchStatus.VALIDATING,
+            token=token,
+        )
+        completed = {
+            "id": "batch-finished-upstream",
+            "object": "batch",
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": fid,
+            "completion_window": "24h",
+            "status": "completed",
+            "created_at": 1773058900,
+            "in_progress_at": 1773058901,
+            "finalizing_at": 1773058902,
+            "completed_at": 1773058903,
+            "output_file_id": "file-batch-output",
+            "request_counts": {"total": 1, "completed": 1, "failed": 0},
+        }
+
+        with self.mock_server.patch_external_api(
+            "batches/batch-finished-upstream", MockConfig(response_data=completed)
+        ):
+            resp = self.client.get("/batches", headers=self.headers)
+
+        self.assertEqual(resp.status_code, 200)
+        [listed] = resp.json()["data"]
+        self.assertEqual(listed["status"], "completed")
+        self.assertEqual(listed["completed_at"], 1773058903)
+        self.assertEqual(listed["request_counts"], {"total": 1, "completed": 1, "failed": 0})
+        self.assertEqual(listed["output_file_id"], "file-batch-output")
+
     def test_max_user_batches_limit(self):
         """POST /batches should enforce MAX_USER_BATCHES and reject the fourth batch."""
 
@@ -295,6 +336,181 @@ class TestBatchesAPI(GatewayBatchesTestCase):
             content_type="application/json",
         )
         self.assertEqual(again.status_code, 200)
+
+    def _upstream_statuses(self, statuses: dict[str, str]) -> ExitStack:
+        """Make upstream report `statuses` ({batch_id: status}) when batches are reloaded."""
+        stack = ExitStack()
+        for batch_id, status in statuses.items():
+            remote = {
+                "id": batch_id,
+                "object": "batch",
+                "endpoint": "/v1/chat/completions",
+                "input_file_id": "file-123456789",
+                "completion_window": "24h",
+                "status": status,
+                "created_at": 1773058900,
+            }
+            stack.enter_context(
+                self.mock_server.patch_external_api(
+                    f"batches/{batch_id}", MockConfig(response_data=remote)
+                )
+            )
+        return stack
+
+    def _create_batches(self, file_id: str, status: str, count: int, prefix: str) -> list[str]:
+        token = Token.objects.get(pk=1)
+        batches = BatchModel.objects.bulk_create(
+            BatchModel(
+                completion_window="24h",
+                created_at=1773058900,
+                endpoint=self.url_chat,
+                id=f"{prefix}-{i}",
+                input_file_id=file_id,
+                status=status,
+                token=token,
+            )
+            for i in range(count)
+        )
+        return [b.id for b in batches]
+
+    def _post_batch(self, file_id: str):
+        return self.client.post(
+            "/batches",
+            data=json.dumps(
+                {"input_file_id": file_id, "completion_window": "24h", "endpoint": self.url_chat}
+            ),
+            headers=self.headers,
+            content_type="application/json",
+        )
+
+    def test_cancelling_batches_have_their_own_limit(self):
+        """Batches stuck in 'cancelling' are capped separately from running ones (#271)."""
+        file_id = self._create_jsonl_file(name="limit")
+        stuck = self._create_batches(
+            file_id, BatchStatus.CANCELLING, settings.MAX_USER_BATCHES, "batch-stuck"
+        )
+
+        with self._upstream_statuses(dict.fromkeys(stuck, "cancelling")):
+            resp = self._post_batch(file_id)
+
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(
+            resp.json()["error"]["message"],
+            f"Cancelling batch limit reached ({settings.MAX_USER_BATCHES})",
+        )
+
+    def test_cancelling_batches_do_not_take_running_slots(self):
+        """Cancelling batches below their own limit don't block a new batch."""
+        file_id = self._create_jsonl_file(name="limit")
+        self._create_batches(
+            file_id, BatchStatus.IN_PROGRESS, settings.MAX_USER_BATCHES - 1, "batch-running"
+        )
+        self._create_batches(
+            file_id, BatchStatus.CANCELLING, settings.MAX_USER_BATCHES - 1, "batch-stuck"
+        )
+
+        resp = self._post_batch(file_id)
+
+        self.assertEqual(resp.status_code, 200, resp.json())
+
+    def test_batch_cancelled_upstream_frees_its_cancelling_slot(self):
+        """At the cancelling limit, a batch that finished cancelling upstream doesn't count."""
+        file_id = self._create_jsonl_file(name="limit")
+        stuck = self._create_batches(
+            file_id, BatchStatus.CANCELLING, settings.MAX_USER_BATCHES, "batch-stuck"
+        )
+        statuses = dict.fromkeys(stuck, "cancelling")
+        statuses[stuck[0]] = "cancelled"
+
+        with self._upstream_statuses(statuses):
+            resp = self._post_batch(file_id)
+
+        self.assertEqual(resp.status_code, 200, resp.json())
+
+    def test_batch_finished_upstream_frees_its_slot(self):
+        """A batch that finished upstream but is 'validating' locally doesn't count (#271)."""
+        file_id = self._create_jsonl_file(name="limit")
+        token = Token.objects.get(pk=1)
+        BatchModel.objects.bulk_create(
+            BatchModel(
+                completion_window="24h",
+                created_at=1773058900,
+                endpoint=self.url_chat,
+                id=f"batch-mock-{i}",
+                input_file_id=file_id,
+                status=BatchStatus.VALIDATING,
+                token=token,
+            )
+            for i in range(settings.MAX_USER_BATCHES)
+        )
+        completed = {
+            "id": "batch-mock-0",
+            "object": "batch",
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": file_id,
+            "completion_window": "24h",
+            "status": "completed",
+            "created_at": 1773058900,
+            "completed_at": 1773058903,
+        }
+
+        with self.mock_server.patch_external_api(
+            "batches/batch-mock-0", MockConfig(response_data=completed)
+        ):
+            resp = self.client.post(
+                "/batches",
+                data=json.dumps(
+                    {
+                        "input_file_id": file_id,
+                        "completion_window": "24h",
+                        "endpoint": self.url_chat,
+                    }
+                ),
+                headers=self.headers,
+                content_type="application/json",
+            )
+
+        self.assertEqual(resp.status_code, 200, resp.json())
+
+    def test_batch_output_reachable_from_every_token_of_its_owner(self):
+        """Two keys of the same user retrieve a completed batch; both get its output file."""
+        token = Token.objects.get(pk=1)
+        second_token = Token(name="Second key", user=token.user)
+        second_secret = second_token._set_new_key()
+        second_token.save()
+        second_headers = _build_chat_headers(second_secret)
+        second_headers.pop("Content-Type", None)
+
+        fid = self._create_jsonl_file()
+        BatchModel.objects.create(
+            completion_window="24h",
+            created_at=1773058900,
+            endpoint=self.url_chat,
+            id="batch-two-keys",
+            input_file_id=fid,
+            status=BatchStatus.IN_PROGRESS,
+            token=token,
+        )
+        completed = {
+            "id": "batch-two-keys",
+            "object": "batch",
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": fid,
+            "completion_window": "24h",
+            "status": "completed",
+            "created_at": 1773058900,
+            "completed_at": 1773058903,
+            "output_file_id": "file-two-keys-output",
+            "request_counts": {"total": 1, "completed": 1, "failed": 0},
+        }
+
+        with self.mock_server.patch_external_api(
+            "batches/batch-two-keys", MockConfig(response_data=completed)
+        ):
+            for headers in (second_headers, self.headers):
+                resp = self.client.get("/batches/batch-two-keys", headers=headers)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json()["output_file_id"], "file-two-keys-output")
 
     def test_get_nonexistent_batch(self):
         """GET /batches/{id} for a non-existent batch returns 404."""

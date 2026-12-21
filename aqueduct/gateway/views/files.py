@@ -1,7 +1,6 @@
 import io
 import json
-from datetime import timedelta
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
@@ -10,7 +9,6 @@ from django.http import HttpResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods
-from openai import AsyncOpenAI
 from openai.types.file_create_params import FileCreateParams as OpenAIFileCreateParams
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
@@ -25,7 +23,8 @@ from gateway.decorators import (
 )
 from gateway.response_error import error_response
 from gateway.response_type import RawJsonResponse
-from management.models import Batch, FileObject, Token
+from management.models import FileObject, Token
+from management.models.file_object import calculate_expires_at
 
 
 class FilesCreateParams(BaseModel):
@@ -33,17 +32,6 @@ class FilesCreateParams(BaseModel):
     purpose: Literal["assistants", "batch", "user_data"]
     # IO[bytes] requires arbitrary_types_allowed for model settings
     model_config = ConfigDict(arbitrary_types_allowed=True)
-
-
-def calculate_expires_at(remote_expires_at: int | None) -> int:
-    """Calculate local expiry timestamp, using earlier of local or upstream expiry."""
-    now = timezone.now()
-    expiry_days = settings.AQUEDUCT_FILES_API_EXPIRY_DAYS
-    local_expires_at = int((now + timedelta(days=expiry_days)).timestamp())
-
-    if remote_expires_at and remote_expires_at < local_expires_at:
-        return remote_expires_at
-    return local_expires_at
 
 
 def validate_batch_file(data: bytes) -> None:
@@ -63,67 +51,6 @@ def validate_batch_file(data: bytes) -> None:
         if custom_id in custom_ids:
             raise ValueError(f"Duplicate custom_id found at line {i + 1}")
         custom_ids.add(custom_id)
-
-
-async def sync_batch_file_if_needed(
-    remote_file_id: str | None,
-    token: Token,
-    client: AsyncOpenAI,
-    batch_obj: Optional["Batch"] = None,
-    field_name: Literal["output_file", "error_file"] = "output_file",
-) -> FileObject | None:
-    """
-    Ensure a local FileObject record exists for a batch output/error file.
-
-    When a batch completes, the upstream provider creates output_file_id and
-    error_file_id. These files need local FileObject records for:
-    1. Access control (user can only access files they own)
-    2. Consistent ID mapping (users use Aqueduct IDs, not remote IDs)
-
-    This function is called when retrieving a batch to lazily create
-    FileObject records for any output/error files that don't exist locally.
-    """
-    if not remote_file_id:
-        return None
-
-    # Check if we already have a local record for this upstream file
-    try:
-        return await FileObject.objects.aget(id=remote_file_id, token=token)
-    except FileObject.DoesNotExist:
-        pass
-
-    # Fetch file metadata from upstream
-    try:
-        remote_file = await client.files.retrieve(remote_file_id)
-    except Exception:
-        # File may have been deleted upstream, skip
-        return None
-
-    # Create local record with same ownership as batch.
-    # Use get_or_create to prevent duplicate records from concurrent requests
-    # (e.g., two GET /batches/{id} requests polling the same completed batch).
-    local_expires_at = calculate_expires_at(remote_file.expires_at)
-
-    file_obj, _ = await FileObject.objects.aget_or_create(
-        id=remote_file.id,
-        token=token,
-        defaults={
-            "bytes": remote_file.bytes,
-            "filename": remote_file.filename,
-            "created_at": remote_file.created_at,
-            "purpose": remote_file.purpose,
-            "expires_at": local_expires_at,
-            "preview": "",
-            "upstream_url": settings.AQUEDUCT_FILES_API_URL,
-        },
-    )
-
-    # Update batch record with linked file if batch_obj provided
-    if batch_obj:
-        setattr(batch_obj, field_name, file_obj)
-        await batch_obj.asave(update_fields=[field_name])
-
-    return file_obj
 
 
 @csrf_exempt

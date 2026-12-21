@@ -1,10 +1,13 @@
 import asyncio
 import logging
 import secrets
+from datetime import timedelta
 from typing import ClassVar, Literal, cast
 
 import openai.types
+from django.conf import settings
 from django.db import models
+from django.utils import timezone
 from openai import AsyncOpenAI
 
 from management.models.token import Token
@@ -14,6 +17,17 @@ log = logging.getLogger("aqueduct")
 
 def generate_file_id() -> str:
     return f"file-{secrets.token_hex(12)}"
+
+
+def calculate_expires_at(remote_expires_at: int | None) -> int:
+    """Calculate local expiry timestamp, using earlier of local or upstream expiry."""
+    now = timezone.now()
+    expiry_days = settings.AQUEDUCT_FILES_API_EXPIRY_DAYS
+    local_expires_at = int((now + timedelta(days=expiry_days)).timestamp())
+
+    if remote_expires_at and remote_expires_at < local_expires_at:
+        return remote_expires_at
+    return local_expires_at
 
 
 class FileObject(models.Model):
@@ -71,6 +85,41 @@ class FileObject(models.Model):
 
     def __str__(self) -> str:
         return self.id
+
+    @classmethod
+    async def aget_or_create_from_upstream(
+        cls, file_id: str, token_id: int, client: AsyncOpenAI
+    ) -> "FileObject | None":
+        """
+        Return the local record of an upstream file the upstream created itself (a batch's
+        output or error file), creating it owned by `token_id` if there is none yet.
+
+        Returns None when upstream can't return the file (e.g. it was deleted).
+        """
+        if file_obj := await cls.objects.filter(id=file_id).afirst():
+            return file_obj
+
+        try:
+            remote_file = await client.files.retrieve(file_id)
+        except Exception as e:
+            log.warning("Failed to retrieve file %s from upstream: %s", file_id, e)
+            return None
+
+        # get_or_create: two requests polling the same completed batch may race here.
+        file_obj, _ = await cls.objects.aget_or_create(
+            id=remote_file.id,
+            defaults={
+                "token_id": token_id,
+                "bytes": remote_file.bytes,
+                "filename": remote_file.filename,
+                "created_at": remote_file.created_at,
+                "purpose": remote_file.purpose,
+                "expires_at": calculate_expires_at(remote_file.expires_at),
+                "preview": "",
+                "upstream_url": settings.AQUEDUCT_FILES_API_URL,
+            },
+        )
+        return file_obj
 
     @property
     def model(self) -> openai.types.FileObject:

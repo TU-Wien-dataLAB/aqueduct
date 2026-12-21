@@ -13,12 +13,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
 from functools import cache
-from typing import Any
+from typing import Any, NamedTuple
 
 from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.db import connection
 from django.db.models import Count
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from prometheus_client import REGISTRY, generate_latest
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
@@ -27,7 +28,7 @@ from prometheus_client.registry import Collector
 
 from gateway.config import get_router_config
 from gateway.decorators import limits
-from management.models import Request
+from management.models import Batch, BatchStatus, Request
 
 log = logging.getLogger("aqueduct")
 
@@ -82,13 +83,30 @@ def _bounded_cursor() -> Iterator[Any]:
         yield cursor
 
 
-def _read_database() -> tuple[bool, list[tuple[str, int | None, int]] | None]:
-    """Whether the database answers, and the last minute's request counts by model and status."""
+class DatabaseReading(NamedTuple):
+    requests: list[tuple[str, int | None, int]]
+    """The last minute's request counts by model and status code."""
+    batches: list[tuple[str, int]]
+    """Batch counts by status."""
+    cancelling_since: int | None
+    """When the oldest batch in 'cancelling' started cancelling (Unix seconds), if any."""
+
+
+def _read_database() -> tuple[bool, DatabaseReading | None]:
+    """Whether the database answers, and what it reports for the metrics."""
     recent = (
         Request.objects.filter(timestamp__gte=timezone.now() - timedelta(seconds=60))
         .values_list("model", "status_code")
         .annotate(Count("id"))
         .order_by()
+    )
+    batches = Batch.objects.values_list("status").annotate(Count("id")).order_by()
+    # Upstream may not report when cancelling started; then count from creation.
+    oldest_cancelling = (
+        Batch.objects.filter(status=BatchStatus.CANCELLING)
+        .annotate(since=Coalesce("cancelling_at", "created_at"))
+        .order_by("since")
+        .values_list("since")[:1]
     )
     up = False
     try:
@@ -96,10 +114,15 @@ def _read_database() -> tuple[bool, list[tuple[str, int | None, int]] | None]:
             cursor.execute("SELECT 1")
             up = True
             cursor.execute(*recent.query.sql_with_params())
-            return up, cursor.fetchall()
+            request_rows = cursor.fetchall()
+            cursor.execute(*batches.query.sql_with_params())
+            batch_rows = cursor.fetchall()
+            cursor.execute(*oldest_cancelling.query.sql_with_params())
+            oldest = [since for (since,) in cursor.fetchall()]
     except Exception as e:
         log.warning("Metrics: database %s: %r", "query failed" if up else "unavailable", e)
         return up, None
+    return up, DatabaseReading(request_rows, batch_rows, oldest[0] if oldest else None)
 
 
 async def _read_redis(keys: list[str]) -> tuple[bool, list[int] | None]:
@@ -179,6 +202,25 @@ def _requests_last_minute(rows: list[tuple[str, int | None, int]], models: list[
     return family
 
 
+def _batch_metrics(reading: DatabaseReading) -> list[Metric]:
+    batches = GaugeMetricFamily(
+        "aqueduct_batches",
+        f"Batches by status, as last reloaded from upstream. {GATEWAY_WIDE}",
+        labels=["status"],
+    )
+    for status, count in reading.batches:
+        batches.add_metric([status], count)
+    since = reading.cancelling_since
+    oldest = GaugeMetricFamily(
+        "aqueduct_batches_cancelling_oldest_seconds",
+        "Seconds since the oldest batch in 'cancelling' started cancelling (from creation when "
+        "upstream did not report it), 0 without one. A growing value means upstream lost the "
+        f"batch. {GATEWAY_WIDE}",
+        value=max(0, int(timezone.now().timestamp()) - since) if since is not None else 0,
+    )
+    return [batches, oldest]
+
+
 def _collect() -> Iterator[Metric]:
     build_info = GaugeMetricFamily(
         "aqueduct_build_info", f"Running Aqueduct version, always 1. {PER_POD}", labels=["version"]
@@ -192,12 +234,13 @@ def _collect() -> Iterator[Metric]:
         yield from _pool_metrics(pool.get_stats())
 
     models = _models()
-    db_up, rows = _read_database()
+    db_up, reading = _read_database()
     yield GaugeMetricFamily(
         "aqueduct_db_up", f"Whether the database answers a query. {PER_POD}", value=int(db_up)
     )
-    if rows is not None:
-        yield _requests_last_minute(rows, models)
+    if reading is not None:
+        yield _requests_last_minute(reading.requests, models)
+        yield from _batch_metrics(reading)
 
     redis_up, inflight = async_to_sync(_read_redis)(
         [limits.model_concurrency_key(model) for model in models]

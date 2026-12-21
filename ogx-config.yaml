@@ -55,9 +55,9 @@ storage:
     prompts:
       table_name: prompts
       backend: sql_default
-# Aqueduct strips the provider prefix from litellm_params.model when it
-# rewrites batch files (openai/gpt-4.1-nano -> gpt-4.1-nano), so register the
-# models under those bare names.
+# OGX lists registered models as <provider_id>/<model_id> (openai/gpt-4.1-nano),
+# whatever model_id says. Registering them here keeps them available when OGX
+# can't list the provider's models. compose_router_config.yaml routes to them.
 registered_resources:
   models:
   - metadata: {}

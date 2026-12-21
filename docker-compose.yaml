@@ -42,8 +42,6 @@ services:
         condition: service_completed_successfully
       dex:
         condition: service_started
-      ogx:
-        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import sys, httpx; httpx.get('http://localhost:8000/health', timeout=4).raise_for_status()"]
       interval: 60s
@@ -89,21 +87,6 @@ services:
     ports:
       - "9998:9998"
 
-  # Upstream Files/Batches API (OGX, formerly Llama Stack). Batch requests go
-  # from OGX straight to OGX_INFERENCE_BASE_URL, not through Aqueduct.
-  ogx:
-    image: ogxai/distribution-starter:2.0.0
-    container_name: ogx
-    volumes:
-      - ./ogx-config.yaml:/etc/ogx/config.yaml:ro
-      - ogx_data:/.ogx
-    ports:
-      - "8321:8321"
-    environment:
-      - RUN_CONFIG_PATH=/etc/ogx/config.yaml
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OGX_INFERENCE_BASE_URL=${OGX_INFERENCE_BASE_URL:-https://api.openai.com/v1}
-
   mcp-everything:
     image: node:20-slim
     container_name: mcp-everything
@@ -115,4 +98,3 @@ services:
 
 volumes:
   postgres_data:
-  ogx_data:

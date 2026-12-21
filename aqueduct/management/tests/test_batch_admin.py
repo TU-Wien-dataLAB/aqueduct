@@ -5,6 +5,7 @@ from django.urls import reverse
 
 from gateway.tests.utils.base import GatewayBatchesTestCase
 from management.models import Batch, BatchStatus, Token
+from mock_api.mock_configs import MockConfig
 
 User = get_user_model()
 
@@ -52,3 +53,31 @@ class BatchAdminReloadTest(GatewayBatchesTestCase):
         # The mock upstream reports every batch as 'validating'
         batch = await sync_to_async(Batch.objects.get)(pk=self.batch.id)
         self.assertEqual(batch.status, BatchStatus.VALIDATING)
+
+    async def test_reload_links_the_output_file_of_a_completed_batch(self):
+        completed = {
+            "id": self.batch.id,
+            "object": "batch",
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": self.batch.input_file_id,
+            "completion_window": "24h",
+            "status": "completed",
+            "created_at": 1773058900,
+            "completed_at": 1773058903,
+            "output_file_id": "file-admin-output",
+            "request_counts": {"total": 1, "completed": 1, "failed": 0},
+        }
+        await self.async_client.aforce_login(self.admin)
+
+        with self.mock_server.patch_external_api(
+            f"batches/{self.batch.id}", MockConfig(response_data=completed)
+        ):
+            await self.async_client.post(
+                reverse("admin:management_batch_changelist"),
+                {"action": "reload_from_upstream", "_selected_action": [self.batch.id]},
+            )
+
+        batch = await Batch.objects.select_related("output_file").aget(pk=self.batch.id)
+        self.assertEqual(batch.status, BatchStatus.COMPLETED)
+        self.assertEqual(batch.output_file.id, "file-admin-output")
+        self.assertEqual(batch.output_file.token_id, self.batch.token_id)

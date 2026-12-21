@@ -414,6 +414,46 @@ class TestBatchesAPI(GatewayBatchesTestCase):
 
         self.assertEqual(resp.status_code, 200, resp.json())
 
+    def test_batch_output_reachable_from_every_token_of_its_owner(self):
+        """Two keys of the same user retrieve a completed batch; both get its output file."""
+        token = Token.objects.get(pk=1)
+        second_token = Token(name="Second key", user=token.user)
+        second_secret = second_token._set_new_key()
+        second_token.save()
+        second_headers = _build_chat_headers(second_secret)
+        second_headers.pop("Content-Type", None)
+
+        fid = self._create_jsonl_file()
+        BatchModel.objects.create(
+            completion_window="24h",
+            created_at=1773058900,
+            endpoint=self.url_chat,
+            id="batch-two-keys",
+            input_file_id=fid,
+            status=BatchStatus.IN_PROGRESS,
+            token=token,
+        )
+        completed = {
+            "id": "batch-two-keys",
+            "object": "batch",
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": fid,
+            "completion_window": "24h",
+            "status": "completed",
+            "created_at": 1773058900,
+            "completed_at": 1773058903,
+            "output_file_id": "file-two-keys-output",
+            "request_counts": {"total": 1, "completed": 1, "failed": 0},
+        }
+
+        with self.mock_server.patch_external_api(
+            "batches/batch-two-keys", MockConfig(response_data=completed)
+        ):
+            for headers in (second_headers, self.headers):
+                resp = self.client.get("/batches/batch-two-keys", headers=headers)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json()["output_file_id"], "file-two-keys-output")
+
     def test_get_nonexistent_batch(self):
         """GET /batches/{id} for a non-existent batch returns 404."""
         resp = self.client.get("/batches/nonexistent", headers=self.headers)

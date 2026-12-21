@@ -1,14 +1,12 @@
 import asyncio
 from typing import Any
 
-import openai.types
 from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
 from django.db.models import QuerySet
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods, require_POST
-from openai import AsyncOpenAI
 from openai.types.batch_create_params import BatchCreateParams
 from pydantic import TypeAdapter
 
@@ -24,8 +22,6 @@ from gateway.response_error import error_response
 from gateway.response_type import RawJsonResponse
 from management.models import Batch, BatchStatus, FileObject, Token
 
-from .files import sync_batch_file_if_needed
-
 UNFINISHED_STATUSES = (*Batch.RUNNING, BatchStatus.CANCELLING)
 """Statuses of a batch whose state can still change upstream."""
 
@@ -38,7 +34,7 @@ stuck batches don't take the slots of running ones but still can't pile up unnot
 """
 
 
-async def limit_reached(batch_qs: QuerySet[Batch], limit: int, token: Token) -> bool:
+async def limit_reached(batch_qs: QuerySet[Batch], limit: int) -> bool:
     """
     Whether `batch_qs` holds `limit` or more batches.
 
@@ -51,38 +47,11 @@ async def limit_reached(batch_qs: QuerySet[Batch], limit: int, token: Token) -> 
         client = get_files_api_client()
     except ValueError:
         return True
-    batch_list = [b async for b in batch_qs.select_related("input_file")]
-    await asyncio.gather(*(refresh_batch(b, token, client) for b in batch_list))
+    batch_list = [b async for b in batch_qs.all()]  # a copy: iterating caches the count
+    await asyncio.gather(
+        *(b.areload_from_upstream(client, raise_on_error=False) for b in batch_list)
+    )
     return await batch_qs.acount() >= limit
-
-
-async def refresh_batch(
-    batch_obj: Batch, token: Token, client: AsyncOpenAI, *, raise_on_error: bool = False
-) -> openai.types.Batch | None:
-    """
-    Reload a batch from upstream, link its output/error files, and return the upstream batch
-    with Aqueduct's file IDs, or None when upstream can't return it.
-
-    When output_file_id or error_file_id exist in the upstream response but don't have
-    local FileObject records, create them lazily (owned by `token`).
-    """
-    remote_batch = await batch_obj.areload_from_upstream(client, raise_on_error=raise_on_error)
-    if remote_batch is None:
-        return None
-
-    output_file_obj = await sync_batch_file_if_needed(
-        remote_batch.output_file_id, token, client, batch_obj, "output_file"
-    )
-    error_file_obj = await sync_batch_file_if_needed(
-        remote_batch.error_file_id, token, client, batch_obj, "error_file"
-    )
-
-    remote_batch.input_file_id = batch_obj.input_file_id
-    if output_file_obj:
-        remote_batch.output_file_id = output_file_obj.id
-    if error_file_obj:
-        remote_batch.error_file_id = error_file_obj.id
-    return remote_batch
 
 
 @csrf_exempt
@@ -122,7 +91,9 @@ async def batches(
             except ValueError:
                 pass
             else:
-                await asyncio.gather(*(refresh_batch(b, token, client) for b in unfinished))
+                await asyncio.gather(
+                    *(b.areload_from_upstream(client, raise_on_error=False) for b in unfinished)
+                )
 
         batch_objects = [b.model.model_dump() for b in batch_list]
 
@@ -143,9 +114,9 @@ async def batches(
         batch_qs = Batch.objects.filter(token__user=token.user)
         limit = settings.MAX_USER_BATCHES
 
-    if await limit_reached(batch_qs.filter(status__in=LIMITED_STATUSES), limit, token):
+    if await limit_reached(batch_qs.filter(status__in=LIMITED_STATUSES), limit):
         return error_response(f"Batch limit reached ({limit})", status=403)
-    if await limit_reached(batch_qs.filter(status=BatchStatus.CANCELLING), limit, token):
+    if await limit_reached(batch_qs.filter(status=BatchStatus.CANCELLING), limit):
         return error_response(f"Cancelling batch limit reached ({limit})", status=403)
 
     try:
@@ -231,11 +202,12 @@ async def batch(
     except ValueError:
         return error_response("Files API not configured", status=503)
 
-    remote_batch = await refresh_batch(batch_obj, token, client, raise_on_error=True)
-
+    remote_batch = await batch_obj.areload_from_upstream(client)
     if remote_batch is None:
         return error_response("Batch not found.", param="batch_id", status=404)
 
+    # Ensure file ID in the response data matches our local records
+    remote_batch.input_file_id = batch_obj.input_file_id
     return RawJsonResponse(remote_batch, status=200)
 
 

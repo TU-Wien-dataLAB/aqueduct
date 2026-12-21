@@ -1,5 +1,6 @@
 """Django admin tests for VectorStore and VectorStoreFile upstream deletion."""
 
+import asyncio
 from contextlib import contextmanager
 from http import HTTPStatus
 from unittest.mock import patch
@@ -449,3 +450,91 @@ class VectorStoreAdminDeleteTest(GatewayFilesTestCase):
             msg for level, msg in self._admin_messages(response) if level >= messages.WARNING
         ]
         self.assertEqual(warning_msgs, [])
+
+    def test_bulk_delete_caps_upstream_concurrency(self) -> None:
+        vs1 = self._create_vector_store("vs-cap-1", name="Cap 1")
+        vs2 = self._create_vector_store("vs-cap-2", name="Cap 2")
+        for i in range(4):
+            self._create_vector_store_file(vs1, f"file-cap-1-{i}")
+            self._create_vector_store_file(vs2, f"file-cap-2-{i}")
+
+        in_flight = 0
+        max_in_flight = 0
+        deletes: list[str] = []
+        original_send = openai.DefaultAsyncHttpxClient.send
+
+        async def throttled_send(client_self, request, *args, **kwargs):
+            nonlocal in_flight, max_in_flight
+            if request.method == "DELETE":
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                try:
+                    await asyncio.sleep(0.02)
+                    response = await original_send(client_self, request, *args, **kwargs)
+                    deletes.append(request.url.path)
+                    return response
+                finally:
+                    in_flight -= 1
+            return await original_send(client_self, request, *args, **kwargs)
+
+        url = reverse("admin:management_vectorstore_changelist")
+        with (
+            patch("management.admin._UPSTREAM_DELETE_CONCURRENCY", 2),
+            patch.object(
+                openai.DefaultAsyncHttpxClient, "send", autospec=True, side_effect=throttled_send
+            ),
+        ):
+            response = self.client.post(
+                url,
+                {"action": "delete_selected", "_selected_action": [vs1.pk, vs2.pk], "post": "yes"},
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(VectorStore.objects.count(), 0)
+        self.assertEqual(VectorStoreFile.objects.count(), 0)
+        self.assertEqual(len(deletes), 10)
+        self.assertEqual(max_in_flight, 2)
+
+    def test_file_bulk_delete_caps_upstream_concurrency(self) -> None:
+        vs = self._create_vector_store("vs-file-cap")
+        files = [self._create_vector_store_file(vs, f"file-fcap-{i}") for i in range(6)]
+
+        in_flight = 0
+        max_in_flight = 0
+        deletes: list[str] = []
+        original_send = openai.DefaultAsyncHttpxClient.send
+
+        async def throttled_send(client_self, request, *args, **kwargs):
+            nonlocal in_flight, max_in_flight
+            if request.method == "DELETE":
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                try:
+                    await asyncio.sleep(0.02)
+                    response = await original_send(client_self, request, *args, **kwargs)
+                    deletes.append(request.url.path)
+                    return response
+                finally:
+                    in_flight -= 1
+            return await original_send(client_self, request, *args, **kwargs)
+
+        url = reverse("admin:management_vectorstorefile_changelist")
+        with (
+            patch("management.admin._UPSTREAM_DELETE_CONCURRENCY", 2),
+            patch.object(
+                openai.DefaultAsyncHttpxClient, "send", autospec=True, side_effect=throttled_send
+            ),
+        ):
+            response = self.client.post(
+                url,
+                {
+                    "action": "delete_selected",
+                    "_selected_action": [f.pk for f in files],
+                    "post": "yes",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(VectorStoreFile.objects.count(), 0)
+        self.assertEqual(len(deletes), 6)
+        self.assertEqual(max_in_flight, 2)

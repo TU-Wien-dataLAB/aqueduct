@@ -972,6 +972,9 @@ class BatchAdmin(admin.ModelAdmin):
     created_at_formatted.admin_order_field = "created_at"
 
 
+_UPSTREAM_DELETE_CONCURRENCY = 10
+
+
 def _format_failed_upstream_ids(ids: list[str], max_display: int = 5) -> str:
     shown = ", ".join(ids[:max_display])
     if len(ids) > max_display:
@@ -979,12 +982,28 @@ def _format_failed_upstream_ids(ids: list[str], max_display: int = 5) -> str:
     return shown
 
 
-async def _adelete_one_upstream(obj: VectorStore | VectorStoreFile, client: Any) -> bool:
-    try:
+def _warn_upstream_delete_failures(
+    request: Any, failed_files: list[str], failed_stores: list[str] | None = None
+) -> None:
+    if failed_files:
+        messages.warning(
+            request,
+            f"Failed to delete {len(failed_files)} vector store file(s) from upstream: "
+            f"{_format_failed_upstream_ids(failed_files)}",
+        )
+    if failed_stores:
+        messages.warning(
+            request,
+            f"Failed to delete {len(failed_stores)} vector store(s) from upstream: "
+            f"{_format_failed_upstream_ids(failed_stores)}",
+        )
+
+
+async def _adelete_one_upstream(
+    obj: VectorStore | VectorStoreFile, client: Any, limit: asyncio.Semaphore
+) -> bool:
+    async with limit:
         return await obj.adelete_upstream(client, raise_on_error=False)
-    except Exception:
-        log.warning("Failed to delete %s from upstream", obj.id, exc_info=True)
-        return False
 
 
 def _delete_vector_store_files_upstream(vs_files: list[VectorStoreFile]) -> list[str]:
@@ -997,9 +1016,10 @@ def _delete_vector_store_files_upstream(vs_files: list[VectorStoreFile]) -> list
         return []
 
     async def _run() -> list[str]:
+        limit = asyncio.Semaphore(_UPSTREAM_DELETE_CONCURRENCY)
         async with client:
             results = await asyncio.gather(
-                *(_adelete_one_upstream(vs_file, client) for vs_file in vs_files)
+                *(_adelete_one_upstream(vs_file, client, limit) for vs_file in vs_files)
             )
             return [vs_file.id for vs_file, ok in zip(vs_files, results, strict=True) if not ok]
 
@@ -1022,18 +1042,19 @@ def _delete_vector_stores_upstream(
         return [], []
 
     async def _run() -> tuple[list[str], list[str]]:
+        limit = asyncio.Semaphore(_UPSTREAM_DELETE_CONCURRENCY)
         async with client:
 
             async def _delete_store(
                 store: VectorStore, files: list[VectorStoreFile]
             ) -> tuple[list[str], str | None]:
                 file_results = await asyncio.gather(
-                    *(_adelete_one_upstream(vs_file, client) for vs_file in files)
+                    *(_adelete_one_upstream(vs_file, client, limit) for vs_file in files)
                 )
                 failed_files = [
                     vs_file.id for vs_file, ok in zip(files, file_results, strict=True) if not ok
                 ]
-                store_ok = await _adelete_one_upstream(store, client)
+                store_ok = await _adelete_one_upstream(store, client, limit)
                 return failed_files, None if store_ok else store.id
 
             outcomes = await asyncio.gather(
@@ -1104,28 +1125,10 @@ class VectorStoreAdmin(admin.ModelAdmin):
 
     token_link.short_description = "API Key"
 
-    def _warn_upstream_delete_failures(
-        self, request, failed_files: list[str], failed_stores: list[str]
-    ) -> None:
-        if failed_files:
-            self.message_user(
-                request,
-                f"Failed to delete {len(failed_files)} vector store file(s) from upstream: "
-                f"{_format_failed_upstream_ids(failed_files)}",
-                level=messages.WARNING,
-            )
-        if failed_stores:
-            self.message_user(
-                request,
-                f"Failed to delete {len(failed_stores)} vector store(s) from upstream: "
-                f"{_format_failed_upstream_ids(failed_stores)}",
-                level=messages.WARNING,
-            )
-
     def delete_model(self, request, obj):
         """Delete from upstream API before deleting local record."""
         failed_files, failed_stores = _delete_vector_stores_upstream([(obj, list(obj.files.all()))])
-        self._warn_upstream_delete_failures(request, failed_files, failed_stores)
+        _warn_upstream_delete_failures(request, failed_files, failed_stores)
 
         # Now delete the local record (this will cascade to files)
         super().delete_model(request, obj)
@@ -1136,7 +1139,7 @@ class VectorStoreAdmin(admin.ModelAdmin):
             (obj, list(obj.files.all())) for obj in queryset.prefetch_related("files")
         ]
         failed_files, failed_stores = _delete_vector_stores_upstream(stores_with_files)
-        self._warn_upstream_delete_failures(request, failed_files, failed_stores)
+        _warn_upstream_delete_failures(request, failed_files, failed_stores)
 
         # Now delete local records
         super().delete_queryset(request, queryset)
@@ -1186,19 +1189,10 @@ class VectorStoreFileAdmin(admin.ModelAdmin):
 
     file_obj_link.short_description = "File"
 
-    def _warn_upstream_delete_failures(self, request, failed_files: list[str]) -> None:
-        if failed_files:
-            self.message_user(
-                request,
-                f"Failed to delete {len(failed_files)} vector store file(s) from upstream: "
-                f"{_format_failed_upstream_ids(failed_files)}",
-                level=messages.WARNING,
-            )
-
     def delete_model(self, request, obj):
         """Delete from upstream API before deleting local record."""
         failed_files = _delete_vector_store_files_upstream([obj])
-        self._warn_upstream_delete_failures(request, failed_files)
+        _warn_upstream_delete_failures(request, failed_files)
 
         # Now delete the local record
         super().delete_model(request, obj)
@@ -1206,7 +1200,7 @@ class VectorStoreFileAdmin(admin.ModelAdmin):
     def delete_queryset(self, request, queryset):
         """Delete from upstream API before deleting local records."""
         failed_files = _delete_vector_store_files_upstream(list(queryset))
-        self._warn_upstream_delete_failures(request, failed_files)
+        _warn_upstream_delete_failures(request, failed_files)
 
         # Now delete local records
         super().delete_queryset(request, queryset)

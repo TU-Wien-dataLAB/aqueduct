@@ -6,12 +6,28 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from mozilla_django_oidc.auth import OIDCAuthenticationBackend
 
-from management.models import Org, Team, TeamMembership, UserGroup, UserProfile
+from management.models import (
+    AccessEffect,
+    AccessRule,
+    AccessRuleSource,
+    Org,
+    Resource,
+    ResourceKind,
+    Team,
+    TeamMembership,
+    UserGroup,
+    UserProfile,
+)
 from management.snippets import get_config_snippet
 
 User = get_user_model()
 
 log = logging.getLogger("aqueduct")
+
+_ACCESS_RULE_EFFECT_KEYS = (("allow", AccessEffect.ALLOW), ("deny", AccessEffect.DENY))
+_ACCESS_RULE_KIND_KEYS = (("models", ResourceKind.MODEL), ("mcp", ResourceKind.MCP_SERVER))
+_VALID_ACCESS_RULE_EFFECTS = frozenset(key for key, _ in _ACCESS_RULE_EFFECT_KEYS)
+_VALID_ACCESS_RULE_KINDS = frozenset(key for key, _ in _ACCESS_RULE_KIND_KEYS)
 
 
 class OIDCBackend(OIDCAuthenticationBackend):
@@ -267,6 +283,174 @@ class OIDCBackend(OIDCAuthenticationBackend):
             teams_to_remove = existing_memberships - target_team_names
             self._remove_team_membership(profile=profile, team_names=teams_to_remove)
 
+    @staticmethod
+    def _parse_access_rules(
+        raw_rules: Any, user_label: str
+    ) -> dict[tuple[ResourceKind, str], AccessEffect] | None:
+        """Validate and normalize access_rules() output into ``{(kind, config_id): effect}``.
+
+        Returns ``None`` if the payload is malformed so the caller preserves existing IdP rules.
+        """
+        if not isinstance(raw_rules, dict):
+            log.error(
+                "Config snippet access_rules() must return a dict or None; got %r",
+                type(raw_rules).__name__,
+            )
+            return None
+
+        for extra_key in sorted(set(raw_rules) - _VALID_ACCESS_RULE_EFFECTS):
+            log.warning(
+                "Config snippet access_rules() returned unknown top-level key %r for user '%s'; "
+                "ignoring.",
+                extra_key,
+                user_label,
+            )
+
+        desired: dict[tuple[ResourceKind, str], AccessEffect] = {}
+        for effect_key, effect in _ACCESS_RULE_EFFECT_KEYS:
+            section = raw_rules.get(effect_key)
+            if section is None:
+                continue
+            if not isinstance(section, dict):
+                log.error(
+                    "Config snippet access_rules()[%r] must be a dict; got %r",
+                    effect_key,
+                    type(section).__name__,
+                )
+                return None
+
+            for extra_kind in sorted(set(section) - _VALID_ACCESS_RULE_KINDS):
+                log.warning(
+                    "Config snippet access_rules()[%r] returned unknown key %r for user '%s'; "
+                    "ignoring.",
+                    effect_key,
+                    extra_kind,
+                    user_label,
+                )
+
+            for kind_key, kind in _ACCESS_RULE_KIND_KEYS:
+                ids = section.get(kind_key)
+                if ids is None:
+                    continue
+                if not isinstance(ids, (list, tuple, set)):
+                    log.error(
+                        "Config snippet access_rules()[%r][%r] must be a sequence of strings; "
+                        "got %r",
+                        effect_key,
+                        kind_key,
+                        type(ids).__name__,
+                    )
+                    return None
+
+                for config_id in ids:
+                    if not isinstance(config_id, str):
+                        log.error(
+                            "Config snippet access_rules()[%r][%r] entries must be strings; got %r",
+                            effect_key,
+                            kind_key,
+                            type(config_id).__name__,
+                        )
+                        return None
+                    key = (kind, config_id)
+                    if effect == AccessEffect.DENY and desired.get(key) == AccessEffect.ALLOW:
+                        log.warning(
+                            "Config snippet access_rules() returned %s '%s' in both allow and "
+                            "deny for user '%s'; applying deny.",
+                            kind.label.lower(),
+                            config_id,
+                            user_label,
+                        )
+                    desired[key] = effect
+
+        return desired
+
+    def _sync_access_rules(self, user: User, claims: dict[str, Any]) -> None:
+        """Reconcile IdP-managed user access rules from the active config snippet."""
+        try:
+            raw_rules = get_config_snippet().access_rules(claims)
+        except Exception as e:
+            log.exception("Error calling config snippet access_rules(): %s", e)
+            return
+
+        if raw_rules is None:
+            return
+
+        user_label = user.email or user.username
+        desired_by_key = self._parse_access_rules(raw_rules, user_label)
+        if desired_by_key is None:
+            return
+
+        desired_by_resource_id: dict[int, tuple[Resource, AccessEffect]] = {}
+        if desired_by_key:
+            config_ids = {config_id for _, config_id in desired_by_key}
+            resources_by_key = {
+                (ResourceKind(resource.kind), resource.config_id): resource
+                for resource in Resource.objects.filter(config_id__in=config_ids)
+            }
+            for (kind, config_id), effect in desired_by_key.items():
+                resource = resources_by_key.get((kind, config_id))
+                if resource is None:
+                    log.warning(
+                        "Config snippet access_rules() referenced unknown %s '%s' for user '%s'; "
+                        "skipping.",
+                        kind.label.lower(),
+                        config_id,
+                        user_label,
+                    )
+                    continue
+                desired_by_resource_id[resource.pk] = (resource, effect)
+
+        with transaction.atomic():
+            existing_rules = {
+                rule.resource_id: rule
+                for rule in AccessRule.objects.filter(user=user).select_related("resource")
+            }
+
+            to_create: list[AccessRule] = []
+            to_update: list[AccessRule] = []
+            for resource_id, (resource, effect) in desired_by_resource_id.items():
+                existing = existing_rules.get(resource_id)
+                if existing is None:
+                    to_create.append(
+                        AccessRule(
+                            resource=resource, user=user, effect=effect, source=AccessRuleSource.IDP
+                        )
+                    )
+                elif existing.source == AccessRuleSource.ADMIN:
+                    log.info(
+                        "Skipping IdP %s rule for %s '%s' on user '%s': admin rule takes "
+                        "precedence.",
+                        effect,
+                        resource.get_kind_display().lower(),
+                        resource.config_id,
+                        user_label,
+                    )
+                elif existing.effect != effect:
+                    existing.effect = effect
+                    to_update.append(existing)
+
+            stale_idp_ids = [
+                rule.pk
+                for resource_id, rule in existing_rules.items()
+                if rule.source == AccessRuleSource.IDP and resource_id not in desired_by_resource_id
+            ]
+
+            if stale_idp_ids:
+                AccessRule.objects.filter(pk__in=stale_idp_ids).delete()
+            if to_update:
+                AccessRule.objects.bulk_update(to_update, ["effect"])
+            if to_create:
+                AccessRule.objects.bulk_create(to_create)
+
+        if to_create or to_update or stale_idp_ids:
+            log.info(
+                "Synced IdP access rules for user '%s' (created=%d, updated=%d, removed=%d)",
+                user_label,
+                len(to_create),
+                len(to_update),
+                len(stale_idp_ids),
+            )
+
     def create_user(self, claims: dict[str, Any]) -> User | None:
         org = self._org(claims)
         if not org:
@@ -282,6 +466,7 @@ class OIDCBackend(OIDCAuthenticationBackend):
         log.info("Created user '%s' (%s)", user.email, profile.group)
 
         self._sync_team_membership(user, profile, team_names)
+        self._sync_access_rules(user, claims)
 
         return user
 
@@ -300,5 +485,6 @@ class OIDCBackend(OIDCAuthenticationBackend):
         log.info("Updated user '%s' (%s)", user.email, profile.group)
 
         self._sync_team_membership(user, profile, team_names)
+        self._sync_access_rules(user, claims)
 
         return user

@@ -53,16 +53,26 @@ class MyConfig(ConfigSnippet):
         # Optional: return "admin" / "org-admin" / "user" from claims.
         # "admin" sets is_staff/is_superuser. Default: "user".
         return "user"
+
+    def access_rules(self, claims) -> AccessRules | None:
+        # Optional: set per-user model and MCP allow/deny rules by resource config_id.
+        # Return None to leave existing IdP rules untouched; {} removes all IdP rules.
+        roles = claims.get("roles") or []
+        if "gpu-users" in roles:
+            return {"allow": {"models": ["llama-70b"], "mcp": ["internal-docs"]}}
+        return {}
 ```
 
-The four methods, signatures, and failure behavior:
+`ConfigSnippet` and `AccessRules` are both auto-injected into snippet code.
+The five methods, signatures, and failure behavior:
 
-| Method               | Signature                                      | Failure behavior                   |
-|----------------------|------------------------------------------------|------------------------------------|
-| `org_name`           | `(claims) -> str \| None`                      | fail closed (`None` ⇒ no login)    |
-| `team_names`         | `(claims) -> list[str]`                        | fail open (`[]`)                   |
-| `display_team_names` | `(team_names) -> list[(str, str)]`             | identity mapping (names unchanged) |
-| `user_group`         | `(claims) -> "admin" \| "org-admin" \| "user"` | fail open (`"user"`)               |
+| Method               | Signature                                      | Failure behavior                                       |
+|----------------------|------------------------------------------------|--------------------------------------------------------|
+| `org_name`           | `(claims) -> str \| None`                      | fail closed (`None` ⇒ no login)                        |
+| `team_names`         | `(claims) -> list[str]`                        | fail open (`[]`)                                       |
+| `display_team_names` | `(team_names) -> list[(str, str)]`             | identity mapping (names unchanged)                     |
+| `user_group`         | `(claims) -> "admin" \| "org-admin" \| "user"` | fail open (`"user"`)                                   |
+| `access_rules`       | `(claims) -> AccessRules \| None`              | preserve existing IdP rules (`None` leaves unchanged)  |
 
 At most one `config` snippet may be active at a time. Without one, the defaults
 apply: org `"default"`, no teams, and the `user` role. A snippet must be valid
@@ -315,7 +325,47 @@ Each org, team, user or token has at most one rule per resource.
 
 The **Rules** column of the **Models** and **MCP servers** lists summarizes each
 resource's rules in the order they are checked, for example
-`deny user someone@example.com; allow org E060; * deny`.
+`deny user someone@example.com; allow org E060; * deny`. Rules synced from OIDC
+claims are suffixed with `(IdP)`.
+
+### Rules from OIDC claims
+
+You can manage per-user model and MCP server rules from OIDC claims by overriding
+`access_rules(self, claims)` on the active config snippet (see
+[Configuration Snippets](#configuration-snippets)). Return a dictionary of
+resource `config_id`s (the `model_info.id` or MCP server `id` from the connection
+files):
+
+```python
+class MyConfig(ConfigSnippet):
+    def access_rules(self, claims) -> AccessRules | None:
+        roles = claims.get("roles") or []
+        if "gpu-users" in roles:
+            return {"allow": {"models": ["llama-70b"], "mcp": ["internal-docs"]}}
+        return {}
+```
+
+- **Sync timing:** rules sync on every OIDC login (user creation and update) and
+  do not require `ENABLE_OAUTH_GROUP_MANAGEMENT`. Returning `None` leaves
+  existing IdP rules unchanged; returning `{}` removes all IdP rules for that
+  user. Errors or malformed return values are logged and leave existing IdP rules
+  unchanged.
+- **Reconciliation and conflicts:** rules created from claims are stored as user
+  rules with source `IdP`. On each login, new rules are added, changed effects
+  are updated, and IdP rules no longer returned are removed. If the same resource
+  ID appears in both `allow` and `deny`, `deny` wins. If an admin-managed user
+  rule already exists for the same resource, the admin rule takes precedence and
+  is never overwritten or deleted. Unknown resource IDs are skipped and logged.
+- **Precedence and enforcement:** IdP rules behave identically to user rules in
+  access checks (`token → user → org → *` for personal tokens, `user → org → *`
+  on website lists). Unapproved and missing resources remain blocked, and
+  service-account tokens do not check user rules.
+- **Admin visibility:** in the Admin Panel (on both model/MCP server pages and
+  user pages), each rule displays its **Source** (`Admin` or `IdP`), and
+  IdP-managed rules are read-only.
+- **Revocation lag:** changes to claims in the identity provider apply when the
+  user next logs in via OIDC; existing API tokens continue using the previously
+  synced rules until then.
 
 ### Checking a token's access
 

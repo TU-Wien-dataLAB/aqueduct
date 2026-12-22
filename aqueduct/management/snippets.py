@@ -7,7 +7,7 @@ Admins override only the methods they need; the base class provides the rest.
 
 import inspect
 import logging
-from typing import Any
+from typing import Any, TypedDict
 
 from django.core.exceptions import ValidationError
 
@@ -19,7 +19,17 @@ DEFAULT_ORG_NAME = "default"
 DEFAULT_USER_GROUP = UserGroup.USER
 METHOD_SELF_PLUS_ARG_COUNT = 2
 
-CONFIG_METHODS = ("org_name", "team_names", "display_team_names", "user_group")
+CONFIG_METHODS = ("org_name", "team_names", "display_team_names", "user_group", "access_rules")
+
+
+class ResourceRuleIds(TypedDict, total=False):
+    models: list[str]
+    mcp: list[str]
+
+
+class AccessRules(TypedDict, total=False):
+    allow: ResourceRuleIds
+    deny: ResourceRuleIds
 
 
 class ConfigSnippet:
@@ -35,6 +45,9 @@ class ConfigSnippet:
     def user_group(self, claims: dict[str, Any]) -> str:
         return DEFAULT_USER_GROUP
 
+    def access_rules(self, claims: dict[str, Any]) -> AccessRules | None:
+        return None
+
 
 def compile_snippet(code: str, require_subclass: bool = True) -> ConfigSnippet | None:
     try:
@@ -45,7 +58,7 @@ def compile_snippet(code: str, require_subclass: bool = True) -> ConfigSnippet |
     if not require_subclass:
         return None
 
-    namespace: dict[str, Any] = {"ConfigSnippet": ConfigSnippet}
+    namespace: dict[str, Any] = {"ConfigSnippet": ConfigSnippet, "AccessRules": AccessRules}
     try:
         exec(source, namespace)  # noqa: S102 - superuser-only, no sandboxing
     except Exception as e:

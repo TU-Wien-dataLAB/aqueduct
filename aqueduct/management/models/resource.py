@@ -20,6 +20,11 @@ class AccessEffect(models.TextChoices):
     DENY = "deny", "Deny"
 
 
+class AccessRuleSource(models.TextChoices):
+    ADMIN = "admin", "Admin"
+    IDP = "idp", "IdP"
+
+
 class Resource(models.Model):
     """A model or MCP server defined in the connection files, with its access policy.
 
@@ -99,6 +104,12 @@ class AccessRule(models.Model):
 
     resource = models.ForeignKey(Resource, on_delete=models.CASCADE, related_name="rules")
     effect = models.CharField(max_length=5, choices=AccessEffect.choices)
+    source = models.CharField(
+        max_length=10,
+        choices=AccessRuleSource.choices,
+        default=AccessRuleSource.ADMIN,
+        editable=False,
+    )
     org = models.ForeignKey(
         Org, on_delete=models.CASCADE, null=True, blank=True, related_name="access_rules"
     )
@@ -125,6 +136,10 @@ class AccessRule(models.Model):
                 | _only_subject("token"),
                 name="access_rule_exactly_one_subject",
             ),
+            models.CheckConstraint(
+                condition=Q(source=AccessRuleSource.ADMIN) | Q(user__isnull=False),
+                name="access_rule_idp_source_requires_user",
+            ),
             *(
                 models.UniqueConstraint(
                     fields=["resource", field],
@@ -137,6 +152,10 @@ class AccessRule(models.Model):
 
     def __str__(self) -> str:
         return f"{self.subject_label}: {self.effect}"
+
+    @property
+    def is_idp(self) -> bool:
+        return self.source == AccessRuleSource.IDP
 
     @property
     def subject_field(self) -> SubjectField:

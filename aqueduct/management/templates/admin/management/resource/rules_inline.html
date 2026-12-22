@@ -25,6 +25,7 @@ order access checks reach them, and the resource's * rule as the last row.
        <th class="original"></th>
        <th class="column-subject required">Applies to</th>
        <th class="column-effect required">Effect</th>
+       <th class="column-source">Source</th>
        <th>{% if inline_admin_formset.formset.can_delete and inline_admin_formset.has_delete_permission %}{% translate "Delete?" %}{% endif %}</th>
      </tr></thead>
 
@@ -32,7 +33,7 @@ order access checks reach them, and the resource's * rule as the last row.
      {% for inline_admin_form in inline_admin_formset %}
        {% with form=inline_admin_form.form rule=inline_admin_form.original %}
         {% if form.non_field_errors %}
-        <tr class="row-form-errors"><td colspan="4">{{ form.non_field_errors }}</td></tr>
+        <tr class="row-form-errors"><td colspan="5">{{ form.non_field_errors }}</td></tr>
         {% endif %}
         <tr class="form-row{% if rule %} has_original{% endif %}{% if forloop.last and inline_admin_formset.has_add_permission %} empty-form{% endif %}"
             id="{{ prefix }}-{% if forloop.last and inline_admin_formset.has_add_permission %}empty{% else %}{{ forloop.counter0 }}{% endif %}">
@@ -40,7 +41,7 @@ order access checks reach them, and the resource's * rule as the last row.
           {% if inline_admin_form.needs_explicit_pk_field %}{{ inline_admin_form.pk_field.field }}{% endif %}
           {% if inline_admin_form.fk_field %}{{ inline_admin_form.fk_field.field }}{% endif %}
         </td>
-        {% if rule and not editable %}
+        {% if rule and not editable or rule and rule.is_idp %}
         <td class="field-subject"><p>{{ rule.subject_label|capfirst }}</p></td>
         <td class="field-effect"><p>{{ rule.get_effect_display }}</p></td>
         {% else %}
@@ -61,7 +62,8 @@ order access checks reach them, and the resource's * rule as the last row.
           {{ form.effect }}
         </td>
         {% endif %}
-        <td class="delete">{% if inline_admin_formset.formset.can_delete and inline_admin_formset.has_delete_permission and rule %}{{ inline_admin_form.deletion_field.field }}{% endif %}</td>
+        <td class="field-source"><p>{% if rule %}{{ rule.get_source_display }}{% else %}Admin{% endif %}</p></td>
+        <td class="delete">{% if inline_admin_formset.formset.can_delete and inline_admin_formset.has_delete_permission and rule and not rule.is_idp %}{{ inline_admin_form.deletion_field.field }}{% endif %}</td>
         </tr>
        {% endwith %}
      {% endfor %}
@@ -76,6 +78,7 @@ order access checks reach them, and the resource's * rule as the last row.
               <p>{{ original.get_default_effect_display }}</p>
             {% endif %}
           </td>
+          <td class="field-source"></td>
           <td></td>
         </tr>
      </tbody>

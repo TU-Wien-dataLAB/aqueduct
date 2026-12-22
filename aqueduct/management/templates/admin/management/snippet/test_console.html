@@ -41,7 +41,7 @@
             placeholder='class Test(ConfigSnippet):
     def org_name(self, claims):
         return claims.get("org")'>{{ code }}</textarea>
-          <div class="help">Python class subclassing <code>ConfigSnippet</code> (auto-injected, no import needed).</div>
+          <div class="help">Python class subclassing <code>ConfigSnippet</code> (<code>ConfigSnippet</code> and <code>AccessRules</code> are auto-injected, no import needed).</div>
           <pre class="snippet-console-example"><span class="snippet-console-example-label">Example:</span>
 class Test(ConfigSnippet):
     def org_name(self, claims):
@@ -59,7 +59,7 @@ class Test(ConfigSnippet):
             the only input you need — the console chains it through the methods like the
             real login flow:
             <ul style="margin:0.25rem 0 0 1.25rem;">
-              <li><code>org_name(claims)</code> and <code>user_group(claims)</code> receive the object directly.</li>
+              <li><code>org_name(claims)</code>, <code>user_group(claims)</code>, and <code>access_rules(claims)</code> receive the object directly.</li>
               <li><code>team_names(claims)</code> extracts the group list from it.</li>
               <li><code>display_team_names(...)</code> receives that extracted list (not your raw input).</li>
             </ul>

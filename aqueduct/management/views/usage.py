@@ -22,6 +22,7 @@ from gateway.config import get_router_config
 from management import usage_data
 from management.models import Org, Token
 from management.templatetags.ui import compact, percent
+from management.usage_aggregation import model_ids
 from management.usage_data import (
     DAILY_STEPS,
     FIGURES,
@@ -317,10 +318,10 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
         else:
             scope = Scope.member(profile, self.get_teams_for_user())
 
-        # Only include requests for models configured in the router
-        router_models = get_router_config().get("model_list", [])
-        allowed_models = [m["model_name"] for m in router_models]
-        scope &= Q(model__in=allowed_models)
+        # Only include requests for models: those configured in the router, and those since
+        # removed from it, so that their history stays.
+        allowed_models = list(model_ids())
+        scope = scope.of_models(allowed_models)
 
         # Time frame selection: a rolling or calendar time frame, or a custom range. Time
         # frames in days start at UTC midnight, so their first day counts in full.
@@ -406,7 +407,7 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
         # the (token, timestamp) index, where a join to the requests in scope reads them all.
         keys = (
             profile.visible_tokens(selected_org)
-            .filter(period.used(Scope.everything() & Q(model__in=selection.allowed_models)))
+            .filter(period.used(Scope.everything().of_models(selection.allowed_models)))
             .order_by("name")
             if selected_org is not None
             else Token.objects.none()

@@ -43,6 +43,7 @@ class Migration(migrations.Migration):
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('day', models.DateField(help_text='The UTC day of the requests')),
                 ('model', models.CharField(blank=True, default='', help_text='Model used in the requests', max_length=255)),
+                ('model_id', models.CharField(blank=True, default='', help_text="The model's stable ID in the router config (model_info.id) when the day was aggregated; empty if the name was no model's", max_length=255)),
                 ('requests', models.PositiveIntegerField(default=0, help_text='All requests')),
                 ('ok', models.PositiveIntegerField(default=0, help_text='Requests with a status below 400')),
                 ('rate_limited', models.PositiveIntegerField(default=0, help_text='Requests with status 429')),

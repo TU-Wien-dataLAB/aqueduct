@@ -11,7 +11,16 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from management.models import AggregatedDay, DailyUsage, Org, Request, ServiceAccount, Token
+from management.models import (
+    AggregatedDay,
+    DailyUsage,
+    Org,
+    Request,
+    Resource,
+    ResourceKind,
+    ServiceAccount,
+    Token,
+)
 from management.tests.helpers import RoleWorld, make_token, make_user
 from management.usage_aggregation import aggregate_day, aggregate_usage, day_start
 
@@ -180,6 +189,7 @@ class AggregateScopeTests(AggregateWorld):
         DailyUsage.objects.create(
             day=ago(9),
             model="gpt-4.1-nano",
+            model_id="gpt-4.1-nano",
             requests=1,
             ok=1,
             input_tokens=10_000,
@@ -310,6 +320,43 @@ class CalendarPresetTests(AggregateWorld):
         page = self.page(self.solo, span="last-month")
         self.assertNotIn("span", page.context["log_url"])
         self.assertContains(page, "?span=last-month")
+
+
+class RemovedModelTests(AggregateWorld):
+    """A request's model may be any name a client sent. The page counts the names of models:
+    those in the router config, and those removed from it."""
+
+    def remove(self) -> Resource:
+        """The record the startup sync leaves of a model that left the router config."""
+        return Resource.objects.create(
+            kind=ResourceKind.MODEL, config_id="old-id", name="old-model", in_config=False
+        )
+
+    def test_a_model_removed_from_the_router_config_keeps_its_usage(self):
+        self.remove()
+        for model, tokens in (("old-model", 1), ("never-a-model", 1000)):
+            self.request(self.solo_key, at(ago(10)), model=model, input_tokens=100 * tokens)
+            self.request(self.solo_key, at(TODAY, 9), model=model, input_tokens=7 * tokens)
+        self.aggregate_and_forget()
+
+        context = self.page(self.solo, span="1m").context
+        self.assertEqual((context["totals"]["requests"], context["totals"]["input"]), (2, 107))
+        self.assertEqual([row["model"] for row in context["per_model"]], ["old-model"])
+        self.assertIn("old-model", context["model_names"])
+        self.assertNotIn("never-a-model", context["model_names"])
+        self.assertEqual(self.totals(self.solo, span="1m", model="old-model")["requests"], 2)
+
+    def test_aggregated_days_outlive_the_record_of_their_model(self):
+        # The aggregate copied the model's ID, so its rows need no record to count as a model's:
+        # the model may be renamed, or its record deleted in the admin.
+        record = self.remove()
+        self.request(self.solo_key, at(ago(10)), model="old-model", input_tokens=100)
+        self.aggregate_and_forget()
+        record.delete()
+
+        context = self.page(self.solo, span="1m").context
+        self.assertEqual((context["totals"]["requests"], context["totals"]["input"]), (1, 100))
+        self.assertEqual([row["model"] for row in context["per_model"]], ["old-model"])
 
 
 class DeletedOwnerTests(AggregateWorld):

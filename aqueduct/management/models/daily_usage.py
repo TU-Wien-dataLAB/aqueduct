@@ -13,7 +13,8 @@ class DailyUsage(models.Model):
     """The requests of one key and model on one UTC day, aggregated from `Request` rows (see
     `management.usage_aggregation`), which outlives them. The owner's labels are copied when
     the day is aggregated, so that a row keeps its meaning after its key, user, team or org is
-    deleted."""
+    deleted. The model's stable ID is copied too, so that a row still counts as a model's after
+    the model is renamed or removed from the router config."""
 
     STATUS_FIELDS = ("ok", "rate_limited", "client_error", "server_error")
     """The status counts, each of the requests that the `STATUSES` filter of its name matches.
@@ -22,6 +23,13 @@ class DailyUsage(models.Model):
     day = models.DateField(help_text="The UTC day of the requests")
     model = models.CharField(
         max_length=255, blank=True, default="", help_text="Model used in the requests"
+    )
+    model_id = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text="The model's stable ID in the router config (model_info.id) when the day was "
+        "aggregated; empty if the name was no model's",
     )
 
     requests = models.PositiveIntegerField(default=0, help_text="All requests")

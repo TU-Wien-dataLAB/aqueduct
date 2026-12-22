@@ -7,7 +7,7 @@ moment from the raw rows, so a day is never counted twice and a failed aggregati
 """
 
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Final, NamedTuple
 
@@ -133,6 +133,13 @@ class Scope:
 
     def __and__(self, other: Q) -> "Scope":
         return Scope(self.requests & other, self.daily & other)
+
+    def of_models(self, names: Iterable[str]) -> "Scope":
+        """This scope without the requests whose model is no model's name: on raw rows the
+        names not in `names` (see `usage_aggregation.model_ids`), on the aggregate the rows
+        that got no model ID when their day was aggregated. A model that is renamed or removed
+        from the router config later keeps its aggregated days."""
+        return Scope(self.requests & Q(model__in=names), self.daily & ~Q(model_id=""))
 
     @classmethod
     def everything(cls) -> "Scope":

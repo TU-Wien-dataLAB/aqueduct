@@ -12,7 +12,7 @@ from django.utils import timezone
 from aqueduct.celery import aggregate_daily_usage
 from management import usage_aggregation
 from management.checks import check_request_retention
-from management.models import AggregatedDay, DailyUsage, Request, Token
+from management.models import AggregatedDay, DailyUsage, Request, Resource, ResourceKind, Token
 from management.tests.helpers import RoleWorld
 from management.usage_aggregation import aggregate_usage, delete_old_daily_usage
 
@@ -66,6 +66,21 @@ class AggregationOwnershipTests(RoleWorld):
         self.assertEqual(row.user_email, "team-admin@example.com")
         self.assertEqual(row.team_name, "NLP Lab")
         self.assertEqual(row.org_name, "lab-org")
+
+    def test_rows_copy_the_stable_id_of_their_model(self):
+        Resource.objects.create(
+            kind=ResourceKind.MODEL, config_id="old-id", name="old-model", in_config=False
+        )
+        for model in ("gpt-4.1-nano", "old-model", "never-a-model", ""):
+            make_request(self.solo_key, at(DAY), model=model)
+
+        aggregate_usage(NOW)
+
+        self.assertEqual(
+            dict(DailyUsage.objects.values_list("model", "model_id")),
+            # In the router config; removed from it, with the record the sync keeps; no model.
+            {"gpt-4.1-nano": "gpt-4.1-nano", "old-model": "old-id", "never-a-model": "", "": ""},
+        )
 
     def test_rows_outlive_their_token_user_team_and_org(self):
         make_request(self.solo_key, at(DAY))

@@ -549,6 +549,19 @@ class UsageAggregationTests(unittest.TestCase):
                 self.assertIn({"name": "USAGE_AGGREGATION_SCHEDULE", "value": "30 1 * * *"}, env)
                 self.assertIn({"name": "USAGE_AGGREGATE_RETENTION_DAYS", "value": "400"}, env)
 
+    def test_request_retention_below_three_days_fails(self):
+        # The application's system check management.E001 would fail the migration instead.
+        for days in (2, 2.5, "1", 0):
+            with self.subTest(days=days), self.assertRaises(subprocess.CalledProcessError) as error:
+                render({"celery": {"requestRetentionDays": days}})
+            self.assertIn("celery.requestRetentionDays must be at least 3", error.exception.stderr)
+
+    def test_request_retention_of_three_days_or_more_renders(self):
+        for days, value in ((3, "3"), (3.5, "3.5"), ("30", "30")):
+            env = self.env({"celery": {"requestRetentionDays": days}})["test"]
+            with self.subTest(days=days):
+                self.assertIn({"name": "REQUEST_RETENTION_DAYS", "value": value}, env)
+
 
 class MetricsTests(unittest.TestCase):
     ROLES = ("test", "test-celery-worker", "test-celery-beat")

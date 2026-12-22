@@ -14,7 +14,7 @@ from aqueduct.celery import aggregate_daily_usage
 from management import usage_aggregation
 from management.checks import check_request_retention
 from management.models import AggregatedDay, DailyUsage, Request, Resource, ResourceKind, Token
-from management.tests.helpers import RoleWorld, approve_configured_resources
+from management.tests.helpers import RoleWorld, make_model_records
 from management.usage_aggregation import aggregate_usage, delete_old_daily_usage
 
 User = get_user_model()
@@ -69,7 +69,7 @@ class AggregationOwnershipTests(RoleWorld):
         self.assertEqual(row.org_name, "lab-org")
 
     def test_rows_point_to_the_record_of_their_model(self):
-        approve_configured_resources()
+        make_model_records()
         Resource.objects.create(
             kind=ResourceKind.MODEL, config_id="old-id", name="old-model", in_config=False
         )
@@ -90,7 +90,7 @@ class AggregationOwnershipTests(RoleWorld):
         )
 
     def test_of_two_models_of_one_name_the_configured_one_counts(self):
-        approve_configured_resources()
+        make_model_records()
         Resource.objects.create(
             kind=ResourceKind.MODEL, config_id="old-id", name="gpt-4.1-nano", in_config=False
         )
@@ -101,7 +101,7 @@ class AggregationOwnershipTests(RoleWorld):
         self.assertEqual(DailyUsage.objects.get().resource.config_id, "gpt-4.1-nano")
 
     def test_a_record_with_usage_cannot_be_deleted(self):
-        approve_configured_resources()
+        make_model_records()
         make_request(self.solo_key, at(DAY))
         aggregate_usage(NOW)
 

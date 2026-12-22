@@ -21,7 +21,7 @@ from management.models import (
     ServiceAccount,
     Token,
 )
-from management.tests.helpers import RoleWorld, approve_configured_resources, make_token, make_user
+from management.tests.helpers import RoleWorld, make_model_records, make_token, make_user
 from management.usage_aggregation import aggregate_day, aggregate_usage, day_start
 
 NOW = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
@@ -44,7 +44,7 @@ class AggregateWorld(RoleWorld):
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
-        approve_configured_resources()
+        make_model_records()
 
     def setUp(self):
         super().setUp()

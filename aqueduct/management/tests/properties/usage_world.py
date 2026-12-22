@@ -15,7 +15,7 @@ from hypothesis.extra.django import TestCase as HypothesisTestCase
 
 from gateway.tests.properties.strategies import sent_requests, times_of_day
 from management.models import AggregatedDay, DailyUsage, Request, ServiceAccount
-from management.tests.helpers import RoleWorld, make_token
+from management.tests.helpers import RoleWorld, approve_configured_resources, make_token
 from management.usage_aggregation import aggregate_day, day_start
 
 KEYS = ["solo_key", "member_key", "pipeline_key", "foreign_key", "robot_key"]
@@ -111,6 +111,7 @@ class UsageWorld(HypothesisTestCase, RoleWorld):
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
+        approve_configured_resources()
         # A platform admin of lab-org made a key for a team of other-org.
         robot = ServiceAccount.objects.create(name="robot", team=cls.foreign_team)
         cls.robot_key = make_token(cls.admin, "robot", service_account=robot)

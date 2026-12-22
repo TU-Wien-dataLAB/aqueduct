@@ -21,7 +21,7 @@ from management.models import (
     ServiceAccount,
     Token,
 )
-from management.tests.helpers import RoleWorld, make_token, make_user
+from management.tests.helpers import RoleWorld, approve_configured_resources, make_token, make_user
 from management.usage_aggregation import aggregate_day, aggregate_usage, day_start
 
 NOW = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
@@ -40,6 +40,11 @@ class AggregateWorld(RoleWorld):
     """RoleWorld at a fixed time, NOW, with helpers to build history."""
 
     now = NOW
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        approve_configured_resources()
 
     def setUp(self):
         super().setUp()
@@ -189,7 +194,7 @@ class AggregateScopeTests(AggregateWorld):
         DailyUsage.objects.create(
             day=ago(9),
             model="gpt-4.1-nano",
-            model_id="gpt-4.1-nano",
+            resource=Resource.objects.get(name="gpt-4.1-nano"),
             requests=1,
             ok=1,
             input_tokens=10_000,
@@ -346,13 +351,14 @@ class RemovedModelTests(AggregateWorld):
         self.assertNotIn("never-a-model", context["model_names"])
         self.assertEqual(self.totals(self.solo, span="1m", model="old-model")["requests"], 2)
 
-    def test_aggregated_days_outlive_the_record_of_their_model(self):
-        # The aggregate copied the model's ID, so its rows need no record to count as a model's:
-        # the model may be renamed, or its record deleted in the admin.
+    def test_aggregated_days_stay_under_their_name_after_the_model_is_renamed(self):
+        # The aggregate's rows point to the model's record, so they count as a model's
+        # whatever the record's name is now.
         record = self.remove()
         self.request(self.solo_key, at(ago(10)), model="old-model", input_tokens=100)
         self.aggregate_and_forget()
-        record.delete()
+        record.name = "new-name"
+        record.save()
 
         context = self.page(self.solo, span="1m").context
         self.assertEqual((context["totals"]["requests"], context["totals"]["input"]), (1, 100))

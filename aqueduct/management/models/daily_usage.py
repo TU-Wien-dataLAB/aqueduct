@@ -5,6 +5,7 @@ from django.db import models
 from django.utils import timezone
 
 from management.models.org import Org
+from management.models.resource import Resource
 from management.models.team import Team
 from management.models.token import Token
 
@@ -13,8 +14,9 @@ class DailyUsage(models.Model):
     """The requests of one key and model on one UTC day, aggregated from `Request` rows (see
     `management.usage_aggregation`), which outlives them. The owner's labels are copied when
     the day is aggregated, so that a row keeps its meaning after its key, user, team or org is
-    deleted. The model's stable ID is copied too, so that a row still counts as a model's after
-    the model is renamed or removed from the router config."""
+    deleted. A row also points to its model's record, so that it still counts as a model's
+    after the model is renamed or removed from the router config; a record with usage cannot
+    be deleted."""
 
     STATUS_FIELDS = ("ok", "rate_limited", "client_error", "server_error")
     """The status counts, each of the requests that the `STATUSES` filter of its name matches.
@@ -24,12 +26,13 @@ class DailyUsage(models.Model):
     model = models.CharField(
         max_length=255, blank=True, default="", help_text="Model used in the requests"
     )
-    model_id = models.CharField(
-        max_length=255,
-        blank=True,
-        default="",
-        help_text="The model's stable ID in the router config (model_info.id) when the day was "
-        "aggregated; empty if the name was no model's",
+    resource = models.ForeignKey(
+        Resource,
+        null=True,
+        on_delete=models.PROTECT,
+        related_name="daily_usage",
+        help_text="The record of the model that had this name when the day was aggregated; "
+        "empty if the name was no model's",
     )
 
     requests = models.PositiveIntegerField(default=0, help_text="All requests")

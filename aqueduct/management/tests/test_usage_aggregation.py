@@ -5,6 +5,7 @@ from django.contrib.auth import get_user_model
 from django.core.checks import Error
 from django.core.management import call_command
 from django.core.management.base import SystemCheckError
+from django.db.models import ProtectedError
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -13,7 +14,7 @@ from aqueduct.celery import aggregate_daily_usage
 from management import usage_aggregation
 from management.checks import check_request_retention
 from management.models import AggregatedDay, DailyUsage, Request, Resource, ResourceKind, Token
-from management.tests.helpers import RoleWorld
+from management.tests.helpers import RoleWorld, approve_configured_resources
 from management.usage_aggregation import aggregate_usage, delete_old_daily_usage
 
 User = get_user_model()
@@ -67,7 +68,8 @@ class AggregationOwnershipTests(RoleWorld):
         self.assertEqual(row.team_name, "NLP Lab")
         self.assertEqual(row.org_name, "lab-org")
 
-    def test_rows_copy_the_stable_id_of_their_model(self):
+    def test_rows_point_to_the_record_of_their_model(self):
+        approve_configured_resources()
         Resource.objects.create(
             kind=ResourceKind.MODEL, config_id="old-id", name="old-model", in_config=False
         )
@@ -77,10 +79,34 @@ class AggregationOwnershipTests(RoleWorld):
         aggregate_usage(NOW)
 
         self.assertEqual(
-            dict(DailyUsage.objects.values_list("model", "model_id")),
+            dict(DailyUsage.objects.values_list("model", "resource__config_id")),
             # In the router config; removed from it, with the record the sync keeps; no model.
-            {"gpt-4.1-nano": "gpt-4.1-nano", "old-model": "old-id", "never-a-model": "", "": ""},
+            {
+                "gpt-4.1-nano": "gpt-4.1-nano",
+                "old-model": "old-id",
+                "never-a-model": None,
+                "": None,
+            },
         )
+
+    def test_of_two_models_of_one_name_the_configured_one_counts(self):
+        approve_configured_resources()
+        Resource.objects.create(
+            kind=ResourceKind.MODEL, config_id="old-id", name="gpt-4.1-nano", in_config=False
+        )
+        make_request(self.solo_key, at(DAY))
+
+        aggregate_usage(NOW)
+
+        self.assertEqual(DailyUsage.objects.get().resource.config_id, "gpt-4.1-nano")
+
+    def test_a_record_with_usage_cannot_be_deleted(self):
+        approve_configured_resources()
+        make_request(self.solo_key, at(DAY))
+        aggregate_usage(NOW)
+
+        with self.assertRaises(ProtectedError):
+            Resource.objects.get(name="gpt-4.1-nano").delete()
 
     def test_rows_outlive_their_token_user_team_and_org(self):
         make_request(self.solo_key, at(DAY))

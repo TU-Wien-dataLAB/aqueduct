@@ -136,10 +136,10 @@ class Scope:
 
     def of_models(self, names: Iterable[str]) -> "Scope":
         """This scope without the requests whose model is no model's name: on raw rows the
-        names not in `names` (see `usage_aggregation.model_ids`), on the aggregate the rows
-        that got no model ID when their day was aggregated. A model that is renamed or removed
-        from the router config later keeps its aggregated days."""
-        return Scope(self.requests & Q(model__in=names), self.daily & ~Q(model_id=""))
+        names not in `names` (see `usage_aggregation.model_names`), on the aggregate the rows
+        that found no model's record when their day was aggregated. A model that is renamed or
+        removed from the router config later keeps its aggregated days."""
+        return Scope(self.requests & Q(model__in=names), self.daily & Q(resource__isnull=False))
 
     @classmethod
     def everything(cls) -> "Scope":

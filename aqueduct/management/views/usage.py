@@ -22,7 +22,7 @@ from gateway.config import get_router_config
 from management import usage_data
 from management.models import Org, Token
 from management.templatetags.ui import compact, percent
-from management.usage_aggregation import model_ids
+from management.usage_aggregation import model_names
 from management.usage_data import (
     DAILY_STEPS,
     FIGURES,
@@ -320,7 +320,7 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
 
         # Only include requests for models: those configured in the router, and those since
         # removed from it, so that their history stays.
-        allowed_models = list(model_ids())
+        allowed_models = model_names()
         scope = scope.of_models(allowed_models)
 
         # Time frame selection: a rolling or calendar time frame, or a custom range. Time

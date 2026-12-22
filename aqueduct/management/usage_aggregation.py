@@ -52,16 +52,20 @@ def last_finished_day(now: datetime) -> date:
     return (now - GRACE).astimezone(UTC).date() - timedelta(days=1)
 
 
-def model_ids() -> dict[str, str]:
-    """The stable ID (`model_info.id`) of each model name the gateway knows: the router
-    config's models, and those since removed from it, whose `Resource` records the startup sync
-    keeps. A request's model may be any name a client sent; these are the names of models."""
-    models = get_router_config().get("model_list", [])
-    ids = {model["model_name"]: model["model_info"]["id"] for model in models}
+def model_names() -> list[str]:
+    """The names of the gateway's models: the router config's, then those of the models removed
+    from it, whose records the startup sync keeps. A request's model may be any name a client
+    sent; these are the names of models."""
+    names = [model["model_name"] for model in get_router_config().get("model_list", [])]
     removed = Resource.objects.filter(kind=ResourceKind.MODEL, in_config=False)
-    for name, config_id in removed.values_list("name", "config_id"):
-        ids.setdefault(name, config_id)
-    return ids
+    return list(dict.fromkeys([*names, *removed.values_list("name", flat=True)]))
+
+
+def model_records() -> dict[str, int]:
+    """The id of the record of each model name. Of two models of one name, the one in the
+    router config counts, then the newer record."""
+    records = Resource.objects.filter(kind=ResourceKind.MODEL).order_by("in_config", "pk")
+    return dict(records.values_list("name", "pk"))
 
 
 def aggregate_usage(now: datetime | None = None) -> list[date]:
@@ -98,7 +102,7 @@ def aggregate_usage(now: datetime | None = None) -> list[date]:
 def aggregate_day(day: date) -> int:
     """Replace the `DailyUsage` rows of `day` with its requests' figures per key and model,
     mark the day as aggregated, and return the number of rows. Each row copies its owner's
-    labels and its model's stable ID as they are now."""
+    labels as they are now, and points to the record of the model that has its name now."""
     start = day_start(day)
     groups = list(
         Request.objects.filter(timestamp__gte=start, timestamp__lt=start + timedelta(days=1))
@@ -108,12 +112,12 @@ def aggregate_day(day: date) -> int:
     )
     tokens = Token.objects.select_related("user__profile__org", "service_account__team__org")
     owners = tokens.in_bulk({group["token_id"] for group in groups})
-    ids = model_ids()
+    records = model_records()
     rows = [
         DailyUsage(
             day=day,
             model=group["model"],
-            model_id=ids.get(group["model"], ""),
+            resource_id=records.get(group["model"]),
             requests=group["n_requests"],
             **{name: group[f"n_{name}"] for name in DailyUsage.STATUS_FIELDS},
             input_tokens=group["sum_input_tokens"],

@@ -43,14 +43,20 @@ def last_finished_day(now: datetime) -> date:
 
 
 def aggregate_usage(now: datetime | None = None) -> list[date]:
-    """Aggregate every finished UTC day that is not aggregated yet, from the day of the oldest
-    request on, and return the days aggregated. Days without requests are marked as aggregated
-    too. A day that fails is logged and left for the next run."""
+    """Aggregate every finished UTC day that is not aggregated yet, from the first aggregated
+    day or the day of the oldest request on, whichever is earlier, and return the days
+    aggregated. Days without requests are marked as aggregated too, also when no request is
+    left at all, so that no day stays unmarked after a time without requests. A day that fails
+    is logged and left for the next run."""
     now = now or timezone.now()
-    first = Request.objects.aggregate(first=Min("timestamp"))["first"]
-    if first is None:
+    first_request = Request.objects.aggregate(first=Min("timestamp"))["first"]
+    first_marked = AggregatedDay.objects.aggregate(first=Min("day"))["first"]
+    starts = [first_marked] if first_marked else []
+    if first_request:
+        starts.append(first_request.astimezone(UTC).date())
+    if not starts:
         return []
-    start, end = first.astimezone(UTC).date(), last_finished_day(now)
+    start, end = min(starts), last_finished_day(now)
     done = set(AggregatedDay.objects.filter(day__range=(start, end)).values_list("day", flat=True))
     aggregated = []
     for offset in range((end - start).days + 1):

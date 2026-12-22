@@ -1,7 +1,8 @@
 """Property tests: rolling requests up into the daily usage, and deleting old requests.
 
-1. A run aggregates every finished day, from the day of the oldest request on, and returns
-   those days. A day is finished 2 hours (GRACE) after it ends.
+1. A run aggregates every finished day, from the first aggregated day or the day of the
+   oldest request on, whichever is earlier, and returns those days. A day is finished 2 hours
+   (GRACE) after it ends.
 2. Each aggregated day gets one row per key and model, with the totals of that day's
    requests. Days are UTC days, whatever the server's time zone. A request without a status
    code counts as a request, but not in any status count.
@@ -75,8 +76,8 @@ class AggregationProperties(UsageWorld):
         with override_settings(TIME_ZONE=time_zone):
             aggregated = aggregate_usage(now)
 
-        days = {utc_day(request["timestamp"]) for request in sent}
-        since_first = (min(days) + timedelta(days=n) for n in range(DAYS_BACK + 2)) if days else ()
+        days = {utc_day(request["timestamp"]) for request in sent} | already_marked
+        since_first = (min(days) + timedelta(days=n) for n in range(DAYS_BACK + 3)) if days else ()
         finished = {day for day in since_first if day_start(day + timedelta(days=1)) + GRACE <= now}
         self.assertEqual(aggregated, sorted(finished - already_marked))
         self.assertEqual(marked_days(), already_marked | finished)

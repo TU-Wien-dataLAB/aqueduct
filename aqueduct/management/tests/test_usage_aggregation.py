@@ -113,6 +113,22 @@ class AggregationScheduleTests(RoleWorld):
         self.assertEqual(aggregate_usage(NOW), [])
         self.assertFalse(AggregatedDay.objects.exists())
 
+    def test_days_without_requests_left_are_marked_from_the_first_marked_day_on(self):
+        # Nothing was sent for longer than the requests are kept, so no request is as old as
+        # the days since the last run that found one.
+        AggregatedDay.objects.create(day=DAY - timedelta(days=10))
+        make_request(self.solo_key, at(DAY))
+
+        done = aggregate_usage(NOW)
+
+        self.assertEqual(done, [DAY - timedelta(days=offset) for offset in range(9, -1, -1)])
+        self.assertEqual(DailyUsage.objects.count(), 1)
+
+    def test_marks_the_days_since_the_first_marked_day_without_any_request(self):
+        AggregatedDay.objects.create(day=DAY - timedelta(days=2))
+
+        self.assertEqual(aggregate_usage(NOW), [DAY - timedelta(days=1), DAY])
+
     def test_a_failing_day_does_not_block_the_others(self):
         broken = DAY - timedelta(days=1)
         for offset in (2, 1, 0):

@@ -11,7 +11,7 @@ import tomllib
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import date, timedelta
 from functools import cache
 from typing import Any, NamedTuple
 
@@ -28,7 +28,8 @@ from prometheus_client.registry import Collector
 
 from gateway.config import get_model_rpm, get_router_config
 from gateway.decorators import limits
-from management.models import Batch, BatchStatus, Request
+from management.models import AggregatedDay, Batch, BatchStatus, Request
+from management.usage_aggregation import last_finished_day
 
 log = logging.getLogger("aqueduct")
 
@@ -90,6 +91,21 @@ class DatabaseReading(NamedTuple):
     """Batch counts by status."""
     cancelling_since: int | None
     """When the oldest batch in 'cancelling' started cancelling (Unix seconds), if any."""
+    days_not_aggregated: int | None
+    """The finished UTC days not aggregated into the daily usage yet, if any day is."""
+
+
+def _days_not_aggregated(cursor: Any) -> int | None:
+    """The finished UTC days, from the first aggregated one on, that are not aggregated yet, or
+    None before the first aggregation. Reads the one marker row per aggregated day, by the
+    unique index on its day."""
+    end = last_finished_day(timezone.now())
+    table = AggregatedDay._meta.db_table  # The model's, not input.
+    cursor.execute(f"SELECT MIN(day), COUNT(*) FROM {table} WHERE day <= %s", [end])  # noqa: S608
+    first, aggregated = cursor.fetchone()
+    if first is None:
+        return None
+    return (end - date.fromisoformat(str(first))).days + 1 - aggregated
 
 
 def _read_database() -> tuple[bool, DatabaseReading | None]:
@@ -119,10 +135,13 @@ def _read_database() -> tuple[bool, DatabaseReading | None]:
             batch_rows = cursor.fetchall()
             cursor.execute(*oldest_cancelling.query.sql_with_params())
             oldest = [since for (since,) in cursor.fetchall()]
+            not_aggregated = _days_not_aggregated(cursor)
     except Exception as e:
         log.warning("Metrics: database %s: %r", "query failed" if up else "unavailable", e)
         return up, None
-    return up, DatabaseReading(request_rows, batch_rows, oldest[0] if oldest else None)
+    return up, DatabaseReading(
+        request_rows, batch_rows, oldest[0] if oldest else None, not_aggregated
+    )
 
 
 async def _read_redis(keys: list[str]) -> tuple[bool, list[int] | None]:
@@ -241,6 +260,14 @@ def _collect() -> Iterator[Metric]:
     if reading is not None:
         yield _requests_last_minute(reading.requests, models)
         yield from _batch_metrics(reading)
+        if reading.days_not_aggregated is not None:
+            yield GaugeMetricFamily(
+                "aqueduct_usage_days_not_aggregated",
+                "Finished UTC days, from the first aggregated one on, whose requests are not "
+                "aggregated into the daily usage yet; 0 while the aggregation keeps up. "
+                f"{GATEWAY_WIDE}",
+                value=reading.days_not_aggregated,
+            )
 
     redis_up, inflight = async_to_sync(_read_redis)(
         [limits.model_concurrency_key(model) for model in models]

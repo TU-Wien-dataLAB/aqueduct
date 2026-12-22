@@ -193,6 +193,12 @@ RELAY_REQUEST_TIMEOUT = 60
 REQUEST_RETENTION_ENABLED = True
 REQUEST_RETENTION_DAYS = float(os.environ.get("REQUEST_RETENTION_DAYS", 7))
 REQUEST_RETENTION_SCHEDULE = os.environ.get("REQUEST_RETENTION_SCHEDULE", "0 4 * * *")
+# When finished UTC days of requests are aggregated into the daily usage (see management/usage_aggregation.py).
+USAGE_AGGREGATION_SCHEDULE = os.environ.get("USAGE_AGGREGATION_SCHEDULE", "0 2 * * *")
+# Days to keep the daily usage; unset or empty keeps it forever.
+USAGE_AGGREGATE_RETENTION_DAYS = (
+    int(os.environ["USAGE_AGGREGATE_RETENTION_DAYS"]) if os.environ.get("USAGE_AGGREGATE_RETENTION_DAYS") else None
+)
 
 LITELLM_ROUTER_CONFIG_FILE_PATH = os.environ.get("LITELLM_ROUTER_CONFIG_FILE_PATH")
 
@@ -314,6 +320,10 @@ CELERY_BEAT_SCHEDULE = {
     "delete-old-requests": {
         "task": "aqueduct.celery.delete_old_requests",
         "schedule": crontab.from_string(REQUEST_RETENTION_SCHEDULE),
+    },
+    "aggregate-daily-usage": {
+        "task": "aqueduct.celery.aggregate_daily_usage",
+        "schedule": crontab.from_string(USAGE_AGGREGATION_SCHEDULE),
     },
     "delete-expired-files-and-batches": {
         "task": "aqueduct.celery.delete_expired_files_and_batches",

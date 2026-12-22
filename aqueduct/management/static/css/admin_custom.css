@@ -22,7 +22,8 @@
     background: rgba(var(--aqueduct-selected-rgb), 0.5) !important;
 }
 
-.submit-row a.deletelink {
+.submit-row a.deletelink,
+.submit-row a.closelink {
     height: unset !important;
 }
 

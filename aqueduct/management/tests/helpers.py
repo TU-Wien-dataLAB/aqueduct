@@ -4,10 +4,12 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 
+from gateway.config import get_router_config
 from gateway.tests.utils.base import ROUTER_CONFIG_PATH
 from management.models import (
     Org,
     Resource,
+    ResourceKind,
     ServiceAccount,
     Snippet,
     SnippetType,
@@ -38,6 +40,21 @@ def approve_configured_resources() -> None:
     """Sync the connection files' models and MCP servers and approve them all."""
     call_command("sync_resources", stdout=StringIO(), stderr=StringIO())
     Resource.objects.update(approved=True)
+
+
+def make_model_records() -> None:
+    """A record for each model of the router config, as the startup sync makes them. Unlike
+    `sync_resources`, this leaves the config caches alone: the live server of the MCP tests is
+    forked on Linux and would inherit an MCP config cached here."""
+    Resource.objects.bulk_create(
+        Resource(
+            kind=ResourceKind.MODEL,
+            config_id=model["model_info"]["id"],
+            name=model["model_name"],
+            approved=True,
+        )
+        for model in get_router_config().get("model_list", [])
+    )
 
 
 def join(user, team: Team, is_admin: bool = False) -> None:

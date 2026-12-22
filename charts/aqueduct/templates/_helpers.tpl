@@ -217,10 +217,19 @@ Usage:
   value: {{ include "aqueduct.celery.brokerUrl" . | quote }}
 - name: CELERY_WORKER_CONCURRENCY
   value: {{ .Values.celery.workerConcurrency | quote }}
+{{- if lt (float64 .Values.celery.requestRetentionDays) 3.0 }}
+{{- fail (printf "celery.requestRetentionDays must be at least 3, but is %v: reports read the raw requests of the last 2 days, and the daily usage aggregation needs time to catch up" .Values.celery.requestRetentionDays) }}
+{{- end }}
 - name: REQUEST_RETENTION_DAYS
   value: {{ .Values.celery.requestRetentionDays | quote }}
 - name: REQUEST_RETENTION_SCHEDULE
   value: {{ .Values.celery.schedule | quote }}
+- name: USAGE_AGGREGATION_SCHEDULE
+  value: {{ .Values.celery.usageAggregationSchedule | quote }}
+{{- if .Values.celery.usageAggregateRetentionDays }}
+- name: USAGE_AGGREGATE_RETENTION_DAYS
+  value: {{ .Values.celery.usageAggregateRetentionDays | quote }}
+{{- end }}
 - name: SILKY_ENABLED
 {{- if .Values.silk.enabled }}
   value: "True"

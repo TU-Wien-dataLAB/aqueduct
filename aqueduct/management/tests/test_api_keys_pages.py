@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 from django.db import connection
 from django.test import override_settings
@@ -102,8 +102,9 @@ class KeyListTest(RoleWorld):
         self.assertEqual(weeks["member-laptop"], ["0 requests"] * 7)
 
     @override_settings(TIME_ZONE="Europe/Vienna")
-    def test_a_day_runs_from_local_midnight_to_midnight(self):
-        today = timezone.make_aware(datetime.combine(timezone.localdate(), time.min))
+    def test_a_day_runs_from_utc_midnight_to_midnight(self):
+        """UTC days, as the daily usage aggregate counts them, in any time zone."""
+        today = datetime.combine(timezone.now().astimezone(UTC).date(), time.min, tzinfo=UTC)
         first = today - timedelta(days=6)
         for moment in (first - timedelta(seconds=1), first, today - timedelta(seconds=1), today):
             Request.objects.create(token=self.member_key, timestamp=moment)

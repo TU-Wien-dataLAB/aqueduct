@@ -1,13 +1,15 @@
+import csv
 import datetime as dt
 import math
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
 from django.conf import settings
 from django.contrib.humanize.templatetags.humanize import intcomma
-from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet, Sum
-from django.db.models.functions import TruncDay, TruncHour, TruncMinute
+from django.db.models import Q
+from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.formats import date_format
@@ -17,40 +19,73 @@ from django.utils.translation import gettext_lazy as _
 from django.views.generic import TemplateView
 
 from gateway.config import get_router_config
-from management.models import Org, Request, Token
+from management import usage_data
+from management.models import Org, Token
 from management.templatetags.ui import compact, percent
+from management.usage_aggregation import model_names
+from management.usage_data import (
+    DAILY_STEPS,
+    FIGURES,
+    NOT_SPLIT,
+    TOTALS,
+    DeletedOrg,
+    Period,
+    Scope,
+    key_labels,
+    utc_midnight,
+)
 from management.views.base import BaseAqueductView
-from management.views.requests import SPANS, STATUSES
+from management.views.requests import SPANS
 
-TOTALS = {
-    "requests": Count("id"),
-    **{name: Count("id", filter=q) for name, q in STATUSES.items()},
-    "input": Sum("input_tokens", default=0),
-    "cached": Sum("cached_input_tokens", default=0),
-    "output": Sum("output_tokens", default=0),
-    "reasoning": Sum("reasoning_tokens", default=0),
+STEPS: dict[str, tuple[timedelta | None, str, str, str]] = {
+    "minute": (timedelta(minutes=1), "H:i", _("Tokens per minute"), _("Requests per minute")),
+    "hour": (timedelta(hours=1), "H:00", _("Tokens per hour"), _("Requests per hour")),
+    "day": (timedelta(days=1), "j M", _("Tokens per day"), _("Requests per day")),
+    # Months differ in length.
+    "month": (None, "M", _("Tokens per month"), _("Requests per month")),
 }
-"""The figures of a group of requests: counts per status and token sums."""
-FIGURES = {
-    **TOTALS,
-    "response_ms": Sum("response_time_ms", default=0),
-    "responses": Count("response_time_ms"),
-}
-"""TOTALS, and the sum and number of response times that an average over groups needs."""
-STEPS: dict[str, tuple[timedelta, Any, str, str, str]] = {
-    "minute": (
-        timedelta(minutes=1),
-        TruncMinute,
-        "H:i",
-        _("Tokens per minute"),
-        _("Requests per minute"),
-    ),
-    "hour": (timedelta(hours=1), TruncHour, "H:00", _("Tokens per hour"), _("Requests per hour")),
-    "day": (timedelta(days=1), TruncDay, "j M", _("Tokens per day"), _("Requests per day")),
-}
-"""Each time bucket's length, its database function, its label format and the chart titles."""
+"""Each time bucket's length, its label format and the chart titles."""
 SPAN_STEPS = {"1h": "minute", "1d": "hour", "1w": "day", "1m": "day"}
-"""The time bucket of each time frame; the Requests log's SPANS give the time frames' lengths."""
+"""The time bucket of each time frame; the Requests log's SPANS give the time frames' lengths.
+Time frames in days start at UTC midnight."""
+CALENDAR_SPANS = {
+    "this-month": _("This month"),
+    "last-month": _("Last month"),
+    "this-year": _("This year"),
+    "last-year": _("Last year"),
+}
+"""The calendar time frames, in UTC, which the Requests log does not know."""
+CSV_COLUMNS = (
+    "org",
+    "team",
+    "user",
+    "key",
+    "key_kind",
+    "model",
+    "requests",
+    "ok",
+    "rate_limited",
+    "client_error",
+    "server_error",
+    "input_tokens",
+    "cached_input_tokens",
+    "output_tokens",
+    "reasoning_tokens",
+    "avg_response_time_ms",
+)
+"""The columns of the usage export, a row per key and model."""
+CSV_FIGURES = (
+    "requests",
+    "ok",
+    "rate_limited",
+    "client_error",
+    "server_error",
+    "input",
+    "cached",
+    "output",
+    "reasoning",
+)
+"""The FIGURES in the export's columns, before the average response time."""
 STATUS_ROWS = (
     ("ok", _("OK"), "2xx, 3xx", "ok", "st-ok"),
     ("rate_limited", _("Rate-limited"), "429", "warning", "st-warn"),
@@ -110,14 +145,6 @@ def spark(points: list[tuple[str, float]], show: Callable[[float], str]) -> list
     return _bars(points, lambda amount: (("i", "", amount),), show)[0]
 
 
-def usage_rows(reqs: QuerySet[Request], step: str, by: str | None = None) -> list[dict[str, Any]]:
-    """The FIGURES of the requests per `step` long time bucket (`period`), model, and the
-    request field `by` (`item`), in one pass. The page's totals, charts and tables are sums of
-    these rows, not a pass each over the same requests."""
-    groups = {"period": STEPS[step][1]("timestamp"), **({"item": F(by)} if by else {})}
-    return list(reqs.annotate(**groups).values("model", *groups).annotate(**FIGURES).order_by())
-
-
 def _grouped(rows: list[dict[str, Any]], key: Callable[[dict[str, Any]], Any]) -> dict[Any, list]:
     """The rows per `key(row)`, in the order the keys first appear."""
     groups: dict[Any, list[dict[str, Any]]] = {}
@@ -136,25 +163,39 @@ def usage_series(
 ) -> list[dict[str, Any]]:
     """The figures of each `step` long time bucket from `start` to `end`, summed from
     `usage_rows` of the same step and labelled for the charts. Buckets start at whole minutes,
-    hours or days in UTC, as the database cuts them."""
-    length, _, label_format, *_ = STEPS[step]
-    seconds = int(length.total_seconds())
+    hours, days or months in UTC, as the database cuts them."""
     found = {
         bucket: _sum(group)
         for bucket, group in _grouped(rows, lambda row: int(row["period"].timestamp())).items()
     }
-    first, last = (int(moment.timestamp()) // seconds * seconds for moment in (start, end))
     return _with_shares(
         [
             {
-                **found.get(bucket, dict.fromkeys(TOTALS, 0)),
-                "label": date_format(
-                    timezone.localtime(dt.datetime.fromtimestamp(bucket, dt.UTC)), label_format
-                ),
+                **found.get(int(bucket.timestamp()), dict.fromkeys(TOTALS, 0)),
+                "label": date_format(timezone.localtime(bucket), STEPS[step][1]),
             }
-            for bucket in range(first, last + 1, seconds)
+            for bucket in bucket_starts(step, start, end)
         ]
     )
+
+
+def bucket_starts(step: str, start: dt.datetime, end: dt.datetime) -> list[dt.datetime]:
+    """The starts of the `step` long UTC time buckets from the one of `start` to the one of
+    the last moment before `end`."""
+    last = end - timedelta(microseconds=1)
+    length = STEPS[step][0]
+    if length is None:  # months
+        month = utc_midnight(start).replace(day=1)
+        starts = []
+        while month <= last:
+            starts.append(month)
+            month = (month + timedelta(days=31)).replace(day=1)
+        return starts
+    seconds = int(length.total_seconds())
+    first, final = (int(moment.timestamp()) // seconds * seconds for moment in (start, last))
+    return [
+        dt.datetime.fromtimestamp(bucket, dt.UTC) for bucket in range(first, final + 1, seconds)
+    ]
 
 
 def usage_charts(rows: list[dict[str, Any]], step: str) -> dict[str, Any]:
@@ -188,8 +229,8 @@ def usage_charts(rows: list[dict[str, Any]], step: str) -> dict[str, Any]:
             if index % every == 0
         ],
         "metrics": [
-            ("tokens", STEPS[step][3], show_tokens(most_tokens), tokens),
-            ("requests", STEPS[step][4], show_requests(most_requests), requests),
+            ("tokens", STEPS[step][2], show_tokens(most_tokens), tokens),
+            ("requests", STEPS[step][3], show_requests(most_requests), requests),
         ],
     }
 
@@ -216,6 +257,46 @@ def model_rows(usage: list[dict[str, Any]], link: Callable[[str], str]) -> list[
     return sorted(rows, key=lambda row: (-row["tokens"], -row["requests"], row["model"]))
 
 
+def calendar_range(span: str, now: dt.datetime) -> tuple[dt.datetime, dt.datetime, str]:
+    """The start, end and time bucket of the calendar time frame `span` at `now`, in UTC: this
+    month or year until now, or the whole last one."""
+    month = utc_midnight(now).replace(day=1)
+    year = month.replace(month=1)
+    if span == "this-month":
+        return month, now, "day"
+    if span == "last-month":
+        return (month - timedelta(days=1)).replace(day=1), month, "day"
+    if span == "this-year":
+        return year, now, "month"
+    return year.replace(year=year.year - 1), year, "month"
+
+
+def _csv_text(value: str) -> str:
+    """`value` safe in a spreadsheet: a leading quote keeps it from being read as a formula."""
+    return f"'{value}" if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+
+
+@dataclass(frozen=True)
+class UsageSelection:
+    """What the Usage page and its export show: the usage in `scope` (the viewer's, of the
+    router's models) and `period`, in `step` long time buckets, of the selected key and model
+    if any."""
+
+    now: dt.datetime
+    selected_org: Org | None
+    selected_token: Token | None
+    selected_model: str
+    allowed_models: list[str]
+    selected_span: str
+    step: str
+    period: Period
+    widened: bool
+    scope: Scope
+    custom_start: str
+    custom_end: str
+    custom_error: str | None
+
+
 class UsageDashboardView(BaseAqueductView, TemplateView):
     """
     Usage dashboard page: switch between all orgs (global) and per-org token usage.
@@ -223,55 +304,35 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
 
     template_name = "management/usage.html"
 
-    def get_context_data(self, **kwargs) -> dict[str, object]:
-        context = super().get_context_data(**kwargs)
+    def select(self) -> UsageSelection:
+        """The org, scope, time frame and filters that the query parameters select."""
         profile = self.profile
-        is_global_admin = profile.is_admin() if profile else False
+        selected_org = self._get_selected_org(profile.is_admin())
 
-        # Organization selection: 'all' for global, or org id
-        orgs = Org.objects.all() if is_global_admin else Org.objects.filter(pk=profile.org_id)
-
-        selected_org = self._get_selected_org(is_global_admin)
-
-        # Base queryset of requests in scope
-        # Global admins see all requests; org admins see all for the selected org;
-        # standard users see only their own tokens or service accounts of teams they belong to
+        # Global admins see all usage; org admins see all for the selected org; standard
+        # users see only their own keys or the service accounts of teams they belong to.
         if selected_org is None:
-            reqs = Request.objects.all()
-        # Org-level access: full org view for org admins
+            scope = Scope.everything()
         elif profile.is_org_admin(selected_org):
-            reqs = Request.objects.filter(
-                Q(token__user__profile__org=selected_org)
-                | Q(token__service_account__team__org=selected_org)
-            )
+            scope = Scope.org(selected_org)
         else:
-            # Standard user: restrict to own tokens or service accounts' token in their teams;
-            # also include requests whose `user_id` value matches the user's email, even if
-            # the token does not belong to the user, but to another one from the same org.
-            user = profile.user
-            teams = self.get_teams_for_user()
-            reqs = Request.objects.filter(
-                Q(token__user=user)
-                | Q(token__service_account__team__in=teams)
-                | (Q(user_id=user.email) & Q(token__user__profile__org=profile.org))
-            )
+            scope = Scope.member(profile, self.get_teams_for_user())
 
-        # Only include requests for models configured in the router
-        router_models = get_router_config().get("model_list", [])
-        allowed_models = [m["model_name"] for m in router_models]
-        reqs = reqs.filter(model__in=allowed_models)
+        # Only include requests for models: those configured in the router, and those since
+        # removed from it, so that their history stays.
+        allowed_models = model_names()
+        scope = scope.of_models(allowed_models)
 
-        # Time frame selection: 1 hour, 1 day, 1 week, 1 month, or custom range
+        # Time frame selection: a rolling or calendar time frame, or a custom range. Time
+        # frames in days start at UTC midnight, so their first day counts in full.
         now = timezone.now()
-
-        # Parse optional custom date range
         custom_start_str = self.request.GET.get("start", "")
         custom_end_str = self.request.GET.get("end", "")
         custom_start, custom_end, custom_error = self._parse_custom_range(
             custom_start_str, custom_end_str, now
         )
-
         selected_span = self.request.GET.get("span", "")
+        widened = False
         if custom_start and custom_end:
             selected_span, start_time, end_time = "custom", custom_start, custom_end
             length = end_time - start_time
@@ -282,47 +343,80 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
                 if length <= timedelta(days=2)
                 else "day"
             )
+            if step == "day":
+                # Whole UTC days: an end within a day covers the day, up to now.
+                start_time = utc_midnight(start_time)
+                if end_time > utc_midnight(end_time):
+                    end_time = min(utc_midnight(end_time) + timedelta(days=1), now)
+                widened = (start_time, end_time) != (custom_start, custom_end)
+        elif selected_span in CALENDAR_SPANS:
+            start_time, end_time, step = calendar_range(selected_span, now)
         else:
             selected_span = selected_span if selected_span in SPAN_STEPS else "1d"
             start_time, end_time = now - SPANS[selected_span], now
             step = SPAN_STEPS[selected_span]
+            if step == "day":
+                start_time = utc_midnight(start_time)
 
-        # Filter requests based on selected time span
-        in_span = Q(timestamp__gte=start_time)
-        if selected_span == "custom":
-            in_span &= Q(timestamp__lt=end_time)
-        reqs_span = reqs.filter(in_span)
+        # Optional token and model selection: filter to a single token or model if provided
+        selected_token = self._get_selected_token(selected_org)
+        selected_model = self.request.GET.get("model", "")
+        if selected_model not in allowed_models:
+            selected_model = ""
+        return UsageSelection(
+            now=now,
+            selected_org=selected_org,
+            selected_token=selected_token,
+            selected_model=selected_model,
+            allowed_models=allowed_models,
+            selected_span=selected_span,
+            step=step,
+            period=Period.of(start_time, end_time, now, daily=step in DAILY_STEPS),
+            widened=widened,
+            scope=scope,
+            custom_start=custom_start_str,
+            custom_end=custom_end_str,
+            custom_error=custom_error,
+        )
+
+    @staticmethod
+    def filtered(selection: UsageSelection) -> Scope:
+        """The selection's scope under its key and model filters."""
+        scope = selection.scope
+        if selection.selected_token is not None:
+            scope &= Q(token=selection.selected_token)
+        if selection.selected_model:
+            scope &= Q(model=selection.selected_model)
+        return scope
+
+    def get_context_data(self, **kwargs) -> dict[str, object]:
+        context = super().get_context_data(**kwargs)
+        profile = self.profile
+        is_global_admin = profile.is_admin() if profile else False
+
+        # Organization selection: 'all' for global, or org id
+        orgs = Org.objects.all() if is_global_admin else Org.objects.filter(pk=profile.org_id)
+
+        selection = self.select()
+        selected_org, selected_token = selection.selected_org, selection.selected_token
+        selected_span, step, period = selection.selected_span, selection.step, selection.period
+        now, start_time, end_time = selection.now, period.start, period.end
 
         # The keys to pick from: those of the org the viewer may open that sent requests. Every
         # request of such a key is in scope, so each key looks for one request of its own in
         # the (token, timestamp) index, where a join to the requests in scope reads them all.
-        sent = Request.objects.filter(in_span, token=OuterRef("pk"), model__in=allowed_models)
         keys = (
-            profile.visible_tokens(selected_org).filter(Exists(sent)).order_by("name")
+            profile.visible_tokens(selected_org)
+            .filter(period.used(Scope.everything().of_models(selection.allowed_models)))
+            .order_by("name")
             if selected_org is not None
             else Token.objects.none()
         )
 
-        # Optional token and model selection: filter to a single token or model if provided
-        selected_token = self._get_selected_token(selected_org)
-        if selected_token is not None:
-            reqs_span = reqs_span.filter(token=selected_token)
-        selected_model = self.request.GET.get("model", "")
-        if selected_model not in allowed_models:
-            selected_model = ""
-        if selected_model:
-            reqs_span = reqs_span.filter(model=selected_model)
-
-        # One pass over the requests, per time bucket, model, and what the top table lists:
+        # One pass over each source, per time bucket, model, and what the top table lists:
         # orgs for all orgs, else keys, or a picked key's user IDs
-        by = (
-            "token__user__profile__org_id"
-            if selected_org is None
-            else "token_id"
-            if selected_token is None
-            else "user_id"
-        )
-        rows = usage_rows(reqs_span, step, by)
+        by = "org" if selected_org is None else "key" if selected_token is None else "user_id"
+        rows = usage_data.usage_rows(self.filtered(selection), period, step, by)
         totals = _with_shares([_sum(rows)])[0]
         series = usage_series(rows, step, start_time, end_time)
         limit = 100 if self.request.GET.get("rows") == "all" else TOP_ROWS
@@ -337,16 +431,25 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
         log_filters = {
             "span": selected_span if selected_span in SPANS else None,
             "key": selected_token.pk if selected_token else None,
-            "model": selected_model,
+            "model": selection.selected_model,
         }
 
         def log_url(**params: str) -> str:
             query = {name: v for name, v in {**log_filters, **params}.items() if v}
             return f"{reverse('requests')}?{urlencode(query)}"
 
-        # Retention warning
-        retention_days = getattr(settings, "REQUEST_RETENTION_DAYS", 7)
-        retention_warning = (now - start_time).days > retention_days
+        # Retention warning: time frames in days read old days from the daily aggregate, which
+        # is kept for USAGE_AGGREGATE_RETENTION_DAYS if that is set; minutes and hours read the
+        # requests, which are kept for REQUEST_RETENTION_DAYS.
+        if step in DAILY_STEPS:
+            retention_days = settings.USAGE_AGGREGATE_RETENTION_DAYS
+            kept_since = now.astimezone(dt.UTC).date() - timedelta(days=retention_days or 0)
+            first_day = start_time.astimezone(dt.UTC).date()
+            past_retention = retention_days is not None and first_day < kept_since
+            retention_warning = "usage" if past_retention else None
+        else:
+            retention_days = getattr(settings, "REQUEST_RETENTION_DAYS", 7)
+            retention_warning = "requests" if (now - start_time).days > retention_days else None
 
         context.update(
             {
@@ -355,16 +458,22 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
                 "orgs": orgs,
                 "selected_org": selected_org,
                 "selected_token": selected_token,
-                "selected_model": selected_model,
+                "selected_model": selection.selected_model,
                 "keys": keys,
-                "model_names": allowed_models,
+                "model_names": selection.allowed_models,
                 "spans": [
                     ("1h", _("1 hour")),
                     ("1d", _("24 hours")),
                     ("1w", _("7 days")),
                     ("1m", _("30 days")),
                 ],
+                "calendar_spans": list(CALENDAR_SPANS.items()),
+                "selected_calendar": CALENDAR_SPANS.get(selected_span),
                 "selected_span": selected_span,
+                "range_start": start_time,
+                "range_end": end_time,
+                "range_label": self._range_label(selection),
+                "range_widened": selection.widened,
                 "totals": totals,
                 "total_requests": totals["requests"],
                 "kpis": self._kpis(series, totals),
@@ -388,14 +497,28 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
                 "items_busiest": max((item["tokens"] for item in top_items), default=0),
                 "openable": openable,
                 "retention_warning": retention_warning,
-                "retention_days": int(retention_days),
-                "custom_start": custom_start_str,
-                "custom_end": custom_end_str,
-                "custom_error": custom_error,
+                "retention_days": int(retention_days or 0),
+                "custom_start": selection.custom_start,
+                "custom_end": selection.custom_end,
+                "custom_error": selection.custom_error,
                 "now_utc_iso": now.strftime("%Y-%m-%dT%H:%M"),
             }
         )
         return context
+
+    @staticmethod
+    def _range_label(selection: UsageSelection) -> str:
+        """The dates a time frame in days covers, or the times of a custom range in minutes or
+        hours, in UTC; nothing for the rolling hour and 24 hours."""
+        start, end = selection.period.start, selection.period.end
+        if selection.step in DAILY_STEPS:
+            last = end - timedelta(microseconds=1)
+            first, final = (date_format(m.astimezone(dt.UTC), "j M Y") for m in (start, last))
+        elif selection.selected_span == "custom":
+            first, final = (date_format(m.astimezone(dt.UTC), "j M Y H:i") for m in (start, end))
+        else:
+            return ""
+        return gettext("%(start)s to %(end)s") % {"start": first, "end": final}
 
     def _get_selected_org(self, is_global_admin: bool) -> Org | None:
         """Optional org selection based on the query param and user permissions"""
@@ -516,27 +639,28 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
     ) -> list[dict[str, Any]]:
         """The figures of each `item` of `usage_rows`, most tokens first, with its names."""
         items = _grouped(rows, lambda row: row["item"])
+        labels: dict[Any, dict[str, Any]]
         if selected_org is None:
-            # Top orgs, for global admins. A service account key counts for its user's org.
-            names = dict(Org.objects.filter(pk__in=items).values_list("pk", "name"))
-            labels = {org_id: {"name": names.get(org_id), "org_id": org_id} for org_id in items}
-        elif selected_token is None:
-            # Top keys of the selected org
+            # Top orgs, for global admins. A service account key counts for its team's org.
+            # The aggregate keeps the name of a deleted org.
+            ids = [item for item in items if isinstance(item, int)]
+            names = dict(Org.objects.filter(pk__in=ids).values_list("pk", "name"))
             labels = {
-                key["token_id"]: key
-                for key in Token.objects.filter(pk__in=items).values(
-                    "name",
-                    token_id=F("id"),
-                    owner_id=F("user_id"),
-                    user_email=F("user__email"),
-                    service_account_name=F("service_account__name"),
-                    team_name=F("service_account__team__name"),
-                )
+                item: {"name": item.name, "deleted": True}
+                if isinstance(item, DeletedOrg)
+                else {"name": names.get(item), "org_id": item}
+                for item in items
             }
+        elif selected_token is None:
+            # Top keys of the selected org, also deleted ones, under their copied names
+            labels = key_labels(items)
         else:
-            # Top user IDs of the selected key
+            # Top user IDs of the selected key; the aggregate does not split by them.
             labels = {
-                user_id: {"name": selected_token.name, "user_id": user_id} for user_id in items
+                user_id: {"name": selected_token.name, "not_split": True}
+                if user_id is NOT_SPLIT
+                else {"name": selected_token.name, "user_id": user_id}
+                for user_id in items
             }
         top = []
         for item, group in items.items():
@@ -550,3 +674,54 @@ class UsageDashboardView(BaseAqueductView, TemplateView):
                 }
             )
         return sorted(top, key=lambda row: (-row["total_sum"], -row["requests"]))
+
+
+class UsageExportView(UsageDashboardView):
+    """The Usage page's usage as CSV, a row per key and model, under the page's org, time
+    frame, key and model selection and permissions."""
+
+    def get(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        selection = self.select()
+        rows = usage_data.usage_rows(self.filtered(selection), selection.period, None, "key")
+        groups = _grouped(rows, lambda row: (row["item"], row["model"]))
+        labels = key_labels({item for item, _ in groups})
+        records = []
+        for (item, model), group in groups.items():
+            figures = _sum(group, FIGURES)
+            key = labels.get(item, {})  # A key deleted since the pass has no labels.
+            names = [
+                key.get(name) or ""
+                for name in ("org_name", "team_name", "user_email", "name", "kind")
+            ]
+            average = (
+                figures["response_ms"] / figures["responses"] if figures["responses"] else None
+            )
+            records.append(
+                [
+                    *(_csv_text(str(name)) for name in names),
+                    _csv_text(model),
+                    *(figures[name] for name in CSV_FIGURES),
+                    "" if average is None else round(average),
+                ]
+            )
+        records.sort(key=lambda record: record[:6])
+
+        period = selection.period
+        if selection.step in DAILY_STEPS:
+            last = period.end - timedelta(microseconds=1)
+            bounds = (
+                moment.astimezone(dt.UTC).strftime("%Y-%m-%d") for moment in (period.start, last)
+            )
+        else:
+            bounds = (
+                moment.astimezone(dt.UTC).strftime("%Y-%m-%dT%H%M")
+                for moment in (period.start, period.end)
+            )
+        response = HttpResponse(content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = 'attachment; filename="usage-{}-to-{}.csv"'.format(
+            *bounds
+        )
+        writer = csv.writer(response)
+        writer.writerow(CSV_COLUMNS)
+        writer.writerows(records)
+        return response

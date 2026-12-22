@@ -28,7 +28,7 @@ from .tokens import (
     TokenRegenerateView,
     UserTokensView,
 )
-from .usage import UsageDashboardView
+from .usage import UsageDashboardView, UsageExportView
 from .vector_stores import (
     UserVectorStoresView,
     VectorStoreCardRefreshView,

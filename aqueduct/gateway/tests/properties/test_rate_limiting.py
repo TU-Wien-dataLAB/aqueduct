@@ -28,7 +28,9 @@ from gateway.rate_limiting import (
 from gateway.tests.properties.strategies import limiters, usages
 from management.models import LimitSet, Usage
 
-LABELS = {"req": "Request limit", "in": "Input token limit", "out": "Output token limit"}
+# Unit (singular) and window name as a 429 message words them: "6 requests per minute".
+LABELS = {"req": "request", "in": "input token", "out": "output token"}
+WINDOW_WORDS = {"minute": "min", "hour": "hour", "day": "day"}
 # Hypothesis takes naive bounds and attaches the time zone to each generated value.
 moments = st.datetimes(
     min_value=datetime(2000, 1, 1),  # noqa: DTZ001
@@ -74,10 +76,11 @@ class EvaluateProperties(SimpleTestCase):
             for metric in LABELS
         }
         expected = {LABELS[m]: windows_over[0] for m, windows_over in over.items() if windows_over}
-        reported = {
-            message.split(" (")[0]: (message.rsplit("/", 1)[1].rstrip(")"), seconds_left)
-            for message, seconds_left in exceeded
-        }
+        reported = {}
+        for message, seconds_left in exceeded:
+            _number, *unit, per, window = message.split()
+            self.assertEqual(per, "per", message)
+            reported[" ".join(unit).removesuffix("s")] = (WINDOW_WORDS[window], seconds_left)
         self.assertEqual(len(reported), len(exceeded), "more than one message for a metric")
         self.assertEqual(reported.keys(), expected.keys())
         for label, (name, seconds_left) in reported.items():

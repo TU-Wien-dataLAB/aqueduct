@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 from collections.abc import AsyncGenerator, AsyncIterator
 from functools import lru_cache, wraps
 from typing import TYPE_CHECKING, Any, cast
@@ -19,7 +20,7 @@ from gateway.config import (
 )
 from gateway.decorators.types import AsyncView, ViewResult
 from gateway.model_rate_limiting import check_model_limit
-from gateway.rate_limiting import check_and_reserve
+from gateway.rate_limiting import check_and_reserve, format_limit
 from gateway.response_error import error_response
 from management.resource_access import model_blocked
 
@@ -28,6 +29,25 @@ if TYPE_CHECKING:
 
 
 log = logging.getLogger("aqueduct")
+
+# Retry-After (seconds) for a request rejected by a concurrency limit.
+CONCURRENCY_RETRY_AFTER = 10
+_MINUTE = 60
+_HOUR = 3600
+
+
+def format_retry_after(seconds: int) -> str:
+    """Format a wait for a 429 message: "12s" under 2 minutes, else "3m 20s" or "12h 51m".
+
+    Hours are shown with minutes rounded up, so the wait is never understated.
+    """
+    if seconds < 2 * _MINUTE:
+        return f"{seconds}s"
+    if seconds < _HOUR:
+        minutes, secs = divmod(seconds, _MINUTE)
+        return f"{minutes}m {secs}s" if secs else f"{minutes}m"
+    hours, minutes = divmod(math.ceil(seconds / _MINUTE), 60)
+    return f"{hours}h {minutes}m" if minutes else f"{hours}h"
 
 
 # Lua: remove expired leases for the `KEYS[1]` key, then acquire a slot if below limit.
@@ -239,6 +259,7 @@ async def _run_with_concurrency_limit(
     key: str,
     limit: int,
     error_message: str,
+    error_code: str,
     view_func: AsyncView,
     request: ASGIRequest,
     args: tuple[Any, ...],
@@ -253,7 +274,12 @@ async def _run_with_concurrency_limit(
     limiter = get_limiter()
     lease = await limiter.acquire(key, limit)
     if lease is None:
-        return error_response(error_message, status=429, headers={"Retry-After": "10"})
+        return error_response(
+            error_message,
+            code=error_code,
+            status=429,
+            headers={"Retry-After": str(CONCURRENCY_RETRY_AFTER)},
+        )
 
     async with _LeaseLifetime(limiter, key, lease) as lifetime:
         response: ViewResult = await view_func(request, *args, **kwargs)
@@ -280,7 +306,9 @@ def check_token_concurrency_limits(view_func: AsyncView) -> AsyncView:
         return await _run_with_concurrency_limit(
             token_concurrency_key(token),
             limit,
-            f"Token {token.name} sent too many concurrent requests",
+            f"API key '{token.name}' already has {format_limit(limit, 'requests')} "
+            "in progress, its limit. Retry after one finishes.",
+            "key_concurrency_limit_exceeded",
             view_func,
             request,
             args,
@@ -307,10 +335,14 @@ def check_model_concurrency_limits(view_func: AsyncView) -> AsyncView:
         if not model:
             return await view_func(request, *args, **kwargs)
 
+        limit = model_concurrency_limit(model)
+        retry_after = format_retry_after(CONCURRENCY_RETRY_AFTER)
         return await _run_with_concurrency_limit(
             model_concurrency_key(model),
-            model_concurrency_limit(model),
-            f"Too many concurrent requests for model {model}",
+            limit,
+            f"Model '{model}' has reached its shared limit of {format_limit(limit, 'requests')} "
+            f"in progress across all users. Retry after {retry_after}.",
+            "model_concurrency_limit_exceeded",
             view_func,
             request,
             args,
@@ -354,8 +386,10 @@ def check_model_rate_limits(view_func: AsyncView) -> AsyncView:
                 allowed, retry_after = await sync_to_async(check_model_limit)(model, rpm)
                 if not allowed:
                     return error_response(
-                        f"Model request limit ({rpm}/min) exceeded for '{model}' "
-                        f"(Retry after {retry_after}s).",
+                        f"Model '{model}' has reached its shared limit of "
+                        f"{format_limit(rpm, 'requests')} per minute across all users. "
+                        f"Retry after {format_retry_after(retry_after)}.",
+                        code="model_rate_limit_exceeded",
                         status=429,
                         headers={"Retry-After": str(retry_after)},
                     )
@@ -392,21 +426,25 @@ def check_token_rate_limits(view_func: AsyncView) -> AsyncView:
                 return error_response("Internal gateway error checking rate limits", status=500)
 
             if not allowed:
-                messages = (
-                    f"{message} (Retry after {seconds_left}s)" for message, seconds_left in exceeded
+                # Wait until every exceeded bucket has ended
+                retry_after = max(seconds_left for _message, seconds_left in exceeded)
+                limits_word = "limit" if len(exceeded) == 1 else "limits"
+                error_message = (
+                    f"API key '{token.name}' has reached its own {limits_word}: "
+                    + ", ".join(message for message, _seconds_left in exceeded)
+                    + f". Retry after {format_retry_after(retry_after)}."
                 )
-                error_message = "Rate limit exceeded. " + ", ".join(messages) + "."
                 log.warning(
                     "Rate limit exceeded for Token %r (ID: %s). Details: %s",
                     token.name,
                     token.id,
                     error_message,
                 )
-                # Wait until every exceeded bucket has ended
-                retry_after = max(seconds_left for _message, seconds_left in exceeded)
-                # Return 429 Too Many Requests
                 return error_response(
-                    error_message, status=429, headers={"Retry-After": str(retry_after)}
+                    error_message,
+                    code="key_rate_limit_exceeded",
+                    status=429,
+                    headers={"Retry-After": str(retry_after)},
                 )
 
         return await view_func(request, *args, **kwargs)

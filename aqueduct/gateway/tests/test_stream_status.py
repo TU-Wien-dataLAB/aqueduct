@@ -572,8 +572,7 @@ class AbortedAndFailedStreamTokenUsageTests(TestCase):
             with_tools,
             _count_text_tokens(
                 "You are a helpful assistant.\n"
-                "What is the weather in Vienna?\n"
-                + json.dumps(tools, separators=(",", ":"))
+                "What is the weather in Vienna?\n" + json.dumps(tools, separators=(",", ":"))
             ),
         )
 

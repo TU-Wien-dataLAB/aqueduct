@@ -6,6 +6,7 @@ from management.models.request import Request, Usage
 from management.models.resource import (
     AccessEffect,
     AccessRule,
+    AccessRuleSource,
     MCPServerResource,
     ModelResource,
     Resource,
@@ -27,6 +28,7 @@ from management.models.vector_store_file_batch import (
 __all__ = [
     "AccessEffect",
     "AccessRule",
+    "AccessRuleSource",
     "Batch",
     "BatchStatus",
     "FileObject",

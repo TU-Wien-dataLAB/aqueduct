@@ -315,6 +315,31 @@ def _rule_order() -> Case:
     )
 
 
+class AccessRuleInlineFormSet(forms.BaseInlineFormSet):
+    """Keeps IdP-managed rules read-only even when the parent admin form is saved."""
+
+    def add_fields(self, form: forms.ModelForm, index: int | None) -> None:
+        super().add_fields(form, index)
+        if (
+            form.instance.pk
+            and form.instance.is_idp
+            and forms.formsets.DELETION_FIELD_NAME in form.fields
+        ):
+            form.fields[forms.formsets.DELETION_FIELD_NAME].disabled = True
+
+    def _should_delete_form(self, form: forms.ModelForm) -> bool:
+        if form.instance.pk and form.instance.is_idp:
+            return False
+        return super()._should_delete_form(form)
+
+    def save_existing(
+        self, form: forms.ModelForm, obj: AccessRule, commit: bool = True
+    ) -> AccessRule:
+        if obj.is_idp:
+            return obj
+        return super().save_existing(form, obj, commit=commit)
+
+
 class AccessRuleForm(forms.ModelForm):
     """A rule names its subject with a type and one picker; JS shows the picker of that type,
     and the other pickers' values are ignored."""
@@ -331,6 +356,9 @@ class AccessRuleForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         if self.instance.pk:
             self.initial["subject_type"] = self.instance.subject_field
+            if self.instance.is_idp:
+                for field in self.fields.values():
+                    field.disabled = True
 
     def clean(self) -> dict[str, Any]:
         cleaned = super().clean()
@@ -348,6 +376,7 @@ class AccessRuleInline(admin.TabularInline):
 
     model = AccessRule
     form = AccessRuleForm
+    formset = AccessRuleInlineFormSet
     extra = 0
     autocomplete_fields = ("org", "team", "user", "token")
     template = "admin/management/resource/rules_inline.html"
@@ -384,10 +413,24 @@ class ResourceChoiceField(forms.ModelChoiceField):
         return obj.name
 
 
+class SubjectAccessRuleForm(forms.ModelForm):
+    class Meta:
+        model = AccessRule
+        fields = ("resource", "effect")
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        if self.instance.pk and self.instance.is_idp:
+            for field in self.fields.values():
+                field.disabled = True
+
+
 class SubjectAccessRuleInline(admin.TabularInline):
     """The rules naming one org, team, user or token for one kind of resource."""
 
     model = AccessRule
+    form = SubjectAccessRuleForm
+    formset = AccessRuleInlineFormSet
     fields = ("resource", "effect")
     extra = 0
     classes = ("aq-subject-rules",)
@@ -420,6 +463,9 @@ class SubjectAccessRuleInline(admin.TabularInline):
 
 def subject_rule_inlines(subject: str, note: str = "") -> list[type[SubjectAccessRuleInline]]:
     """A model rules table and an MCP server rules table for one subject type."""
+    extra_attrs: dict[str, Any] = {}
+    if subject == "user":
+        extra_attrs["template"] = "admin/management/resource/subject_rules_inline.html"
     return [
         type(
             f"{subject.capitalize()}{kind.name.title().replace('_', '')}AccessRuleInline",
@@ -429,6 +475,7 @@ def subject_rule_inlines(subject: str, note: str = "") -> list[type[SubjectAcces
                 "kind": kind,
                 "verbose_name": f"{kind.label} rule",
                 "verbose_name_plural": f"{kind.label} access rules{note}",
+                **extra_attrs,
             },
         )
         for kind in ResourceKind
@@ -900,7 +947,15 @@ class ResourceAdmin(admin.ModelAdmin):
         order = {field: index for index, field in enumerate(RULE_ORDER)}
         rules = sorted(obj.rules.all(), key=lambda r: (order[r.subject_field], r.subject_label))
         return "; ".join(
-            [*(f"{r.effect} {r.subject_label}" for r in rules), f"* {obj.default_effect}"]
+            [
+                *(
+                    f"{r.effect} {r.subject_label} (IdP)"
+                    if r.is_idp
+                    else f"{r.effect} {r.subject_label}"
+                    for r in rules
+                ),
+                f"* {obj.default_effect}",
+            ]
         )
 
 
@@ -1358,7 +1413,7 @@ class SnippetAdmin(admin.ModelAdmin):
     def _run_console(snippet: ConfigSnippet, payload: Any) -> list[str]:
         lines = []
 
-        for method_name in ("org_name", "user_group"):
+        for method_name in ("org_name", "user_group", "access_rules"):
             try:
                 output = getattr(snippet, method_name)(payload)
             except Exception as e:

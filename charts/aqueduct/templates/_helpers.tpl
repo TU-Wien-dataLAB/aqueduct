@@ -57,6 +57,76 @@ topologySpreadConstraints:
 {{- join "\n" $lines -}}
 {{- end -}}
 
+{{- define "aqueduct.trustedCa.installInit" -}}
+{{- $trustedCa := .Values.trustedCa | default dict -}}
+{{- if $trustedCa.existingSecret }}
+- name: install-trusted-ca
+  image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  command: ["python", "-c"]
+  args:
+    - |
+      import sys
+      from pathlib import Path
+
+      source = Path(sys.argv[1]).read_bytes()
+      if not source.strip():
+          raise SystemExit("trusted CA bundle is empty")
+      if b"-----BEGIN CERTIFICATE-----" not in source:
+          raise SystemExit("trusted CA bundle does not contain a certificate marker")
+
+      import certifi
+
+      bundle = Path(certifi.where()).read_bytes() + b"\n" + source
+      Path(sys.argv[2]).write_bytes(bundle)
+    - /etc/aqueduct/trusted-ca/root-ca-bundle.pem
+    - /etc/aqueduct/ca-certificates/ca-certificates.crt
+  securityContext:
+    {{- toYaml $trustedCa.containerSecurityContext | nindent 4 }}
+  resources:
+    {{- toYaml $trustedCa.resources | nindent 4 }}
+  volumeMounts:
+    - name: trusted-ca
+      mountPath: /etc/aqueduct/trusted-ca
+      readOnly: true
+    - name: ca-certificates
+      mountPath: /etc/aqueduct/ca-certificates
+{{- end }}
+{{- end -}}
+
+{{- define "aqueduct.trustedCa.volumes" -}}
+{{- $trustedCa := .Values.trustedCa | default dict -}}
+{{- if $trustedCa.existingSecret }}
+- name: trusted-ca
+  secret:
+    secretName: {{ $trustedCa.existingSecret | quote }}
+    items:
+      - key: {{ required "trustedCa.existingSecretKey must not be empty when trustedCa.existingSecret is set" $trustedCa.existingSecretKey | quote }}
+        path: root-ca-bundle.pem
+- name: ca-certificates
+  emptyDir: {}
+{{- end }}
+{{- end -}}
+
+{{- define "aqueduct.trustedCa.bundleMount" -}}
+{{- $trustedCa := .Values.trustedCa | default dict -}}
+{{- if $trustedCa.existingSecret }}
+- name: ca-certificates
+  mountPath: /etc/aqueduct/ca-certificates
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "aqueduct.trustedCa.env" -}}
+{{- $trustedCa := .Values.trustedCa | default dict -}}
+{{- if $trustedCa.existingSecret }}
+- name: REQUESTS_CA_BUNDLE
+  value: "/etc/aqueduct/ca-certificates/ca-certificates.crt"
+- name: SSL_CERT_FILE
+  value: "/etc/aqueduct/ca-certificates/ca-certificates.crt"
+{{- end }}
+{{- end -}}
+
 {{- define "aqueduct.migrationInit" -}}
 {{- $root := .root -}}
 - name: migrate
@@ -89,6 +159,9 @@ topologySpreadConstraints:
     - name: migration-init
       mountPath: /etc/aqueduct/migrate.py
       subPath: migrate.py
+    {{- with include "aqueduct.trustedCa.bundleMount" $root }}
+    {{- . | nindent 4 }}
+    {{- end }}
 {{- end -}}
 
 {{/*
@@ -232,6 +305,9 @@ Usage:
 {{- end }}
 - name: CORS_URLS_REGEX
   value: {{ .Values.cors.urlsRegex | quote }}
+{{- with include "aqueduct.trustedCa.env" . }}
+{{- . | nindent 0 }}
+{{- end }}
 {{- end }}
 
 {{/*

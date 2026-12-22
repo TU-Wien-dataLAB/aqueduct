@@ -229,7 +229,7 @@ renaming the model.
   the per-minute budget. A value above `1` (e.g. `2`) lets the model consume **more**
   budget — each request only uses `1/multiplier` of it — while a value below `1`
   makes it cost **more** budget per request. Blocked requests show the effective
-  limit scaled by this factor (e.g. "Request limit (6/min)" for a limit of 3 and a
+  limit scaled by this factor (e.g. "6 requests per minute" for a limit of 3 and a
   multiplier of 2).
 
 - **`rpm`** — a positive integer limiting requests per UTC minute for this public

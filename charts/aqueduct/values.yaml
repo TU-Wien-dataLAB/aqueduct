@@ -23,6 +23,20 @@ collectstatic:
       drop:
         - ALL
 
+trustedCa:
+  # A same-namespace Secret containing one additional public CA bundle. Empty disables the feature.
+  existingSecret: ""
+  existingSecretKey: "root-ca-bundle.pem"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+
 migrate:
   # Init containers share their pod's scheduling; PostgreSQL lock acquisition times out after 10 minutes.
   # Migration uses the application role's environment and an unpooled connection.

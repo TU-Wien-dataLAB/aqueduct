@@ -1,7 +1,9 @@
+import asyncio
 from typing import Any
 
 from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
+from django.db.models import QuerySet
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods, require_POST
@@ -20,7 +22,36 @@ from gateway.response_error import error_response
 from gateway.response_type import RawJsonResponse
 from management.models import Batch, BatchStatus, FileObject, Token
 
-from .files import sync_batch_file_if_needed
+UNFINISHED_STATUSES = (*Batch.RUNNING, BatchStatus.CANCELLING)
+"""Statuses of a batch whose state can still change upstream."""
+
+LIMITED_STATUSES = (BatchStatus.VALIDATING, BatchStatus.IN_PROGRESS)
+"""Statuses of a batch that count toward MAX_USER_BATCHES / MAX_TEAM_BATCHES.
+
+Not 'cancelling': an upstream that loses a running batch (e.g. OGX after a hard restart)
+leaves it 'cancelling' forever. Those batches have a separate limit of the same size, so
+stuck batches don't take the slots of running ones but still can't pile up unnoticed (#271).
+"""
+
+
+async def limit_reached(batch_qs: QuerySet[Batch], limit: int) -> bool:
+    """
+    Whether `batch_qs` holds `limit` or more batches.
+
+    Local statuses only change on reload, so at the limit the batches are reloaded from
+    upstream and counted again: batches that finished upstream don't count.
+    """
+    if await batch_qs.acount() < limit:
+        return False
+    try:
+        client = get_files_api_client()
+    except ValueError:
+        return True
+    batch_list = [b async for b in batch_qs.all()]  # a copy: iterating caches the count
+    await asyncio.gather(
+        *(b.areload_from_upstream(client, raise_on_error=False) for b in batch_list)
+    )
+    return await batch_qs.acount() >= limit
 
 
 @csrf_exempt
@@ -38,7 +69,7 @@ async def batches(
     **kwargs: Any,
 ) -> RawJsonResponse:
     """
-    GET /batches - list user's batches from local DB
+    GET /batches - list user's batches from local DB, reloading unfinished ones from upstream
     POST /batches - create a new batch on upstream
     """
     if request.method == "GET":
@@ -47,12 +78,24 @@ async def batches(
         else:
             batch_qs = Batch.objects.filter(token__user=token.user)
 
-        batch_objects = [
-            b.model.model_dump()
+        batch_list = [
+            b
             async for b in batch_qs.order_by("-created_at").select_related(
                 "input_file", "output_file", "error_file"
             )
         ]
+        unfinished = [b for b in batch_list if b.status in UNFINISHED_STATUSES]
+        if unfinished:
+            try:
+                client = get_files_api_client()
+            except ValueError:
+                pass
+            else:
+                await asyncio.gather(
+                    *(b.areload_from_upstream(client, raise_on_error=False) for b in unfinished)
+                )
+
+        batch_objects = [b.model.model_dump() for b in batch_list]
 
         return RawJsonResponse(
             {"object": "list", "data": batch_objects, "has_more": False}, status=200
@@ -63,23 +106,18 @@ async def batches(
     if pydantic_model is None:
         return error_response("Invalid request body", status=400)
 
-    # Check batch limit before creating batch (for upstream quota management)
-    max_batches = settings.MAX_USER_BATCHES
+    # Check batch limits before creating batch (for upstream quota management)
     if token.service_account:
-        active_count = await Batch.objects.filter(
-            token__service_account__team=token.service_account.team,
-            status__in=[BatchStatus.VALIDATING, BatchStatus.IN_PROGRESS, BatchStatus.CANCELLING],
-        ).acount()
+        batch_qs = Batch.objects.filter(token__service_account__team=token.service_account.team)
         limit = settings.MAX_TEAM_BATCHES
     else:
-        active_count = await Batch.objects.filter(
-            token__user=token.user,
-            status__in=[BatchStatus.VALIDATING, BatchStatus.IN_PROGRESS, BatchStatus.CANCELLING],
-        ).acount()
-        limit = max_batches
+        batch_qs = Batch.objects.filter(token__user=token.user)
+        limit = settings.MAX_USER_BATCHES
 
-    if active_count >= limit:
+    if await limit_reached(batch_qs.filter(status__in=LIMITED_STATUSES), limit):
         return error_response(f"Batch limit reached ({limit})", status=403)
+    if await limit_reached(batch_qs.filter(status=BatchStatus.CANCELLING), limit):
+        return error_response(f"Cancelling batch limit reached ({limit})", status=403)
 
     try:
         client = get_files_api_client()
@@ -165,26 +203,11 @@ async def batch(
         return error_response("Files API not configured", status=503)
 
     remote_batch = await batch_obj.areload_from_upstream(client)
-
     if remote_batch is None:
         return error_response("Batch not found.", param="batch_id", status=404)
 
-    # Create local FileObject records for output/error files if missing
-    # (inherit ownership from input_file token)
-    output_file_obj = await sync_batch_file_if_needed(
-        remote_batch.output_file_id, token, client, batch_obj, "output_file"
-    )
-    error_file_obj = await sync_batch_file_if_needed(
-        remote_batch.error_file_id, token, client, batch_obj, "error_file"
-    )
-
-    # Ensure file IDs in the response data match our local records
+    # Ensure file ID in the response data matches our local records
     remote_batch.input_file_id = batch_obj.input_file_id
-    if output_file_obj:
-        remote_batch.output_file_id = output_file_obj.id
-    if error_file_obj:
-        remote_batch.error_file_id = error_file_obj.id
-
     return RawJsonResponse(remote_batch, status=200)
 
 

@@ -13,7 +13,7 @@ from prometheus_client.parser import text_string_to_metric_families
 
 from gateway.decorators.limits import model_concurrency_key
 from gateway.tests.utils.base import GatewayIntegrationTestCase
-from management.models import AggregatedDay, Request, Token
+from management.models import AggregatedDay, Batch, BatchStatus, FileObject, Request, Token
 from management.usage_aggregation import last_finished_day
 
 TOKEN = "metrics-token"
@@ -25,8 +25,11 @@ AQUEDUCT_FAMILIES = {
     "aqueduct_redis_up",
     "aqueduct_inflight_requests",
     "aqueduct_model_concurrency_limit",
+    "aqueduct_model_rpm_limit",
     "aqueduct_requests_last_minute",
     "aqueduct_scrape_duration_seconds",
+    "aqueduct_batches",
+    "aqueduct_batches_cancelling_oldest_seconds",
 }
 POOL_FAMILIES = {
     "aqueduct_db_pool_size",
@@ -172,6 +175,55 @@ class MetricsEndpointTests(GatewayIntegrationTestCase):
             },
         )
 
+    def test_batches_by_status_and_the_oldest_cancelling_batch(self):
+        token = Token.objects.first()
+        now = int(timezone.now().timestamp())
+        input_file = FileObject.objects.create(
+            id="file-metrics",
+            bytes=1,
+            created_at=now,
+            filename="in.jsonl",
+            purpose="batch",
+            token=token,
+        )
+        seeded = [
+            (BatchStatus.IN_PROGRESS, now - 50, None),
+            (BatchStatus.COMPLETED, now - 9000, None),
+            (BatchStatus.CANCELLING, now - 7300, now - 7200),
+            (BatchStatus.CANCELLING, now - 60, now - 30),
+            # Upstream reported no cancelling_at: its age counts from creation
+            (BatchStatus.CANCELLING, now - 600, None),
+        ]
+        Batch.objects.bulk_create(
+            Batch(
+                id=f"batch-metrics-{i}",
+                completion_window="24h",
+                created_at=created_at,
+                endpoint="/v1/chat/completions",
+                input_file=input_file,
+                status=status,
+                cancelling_at=cancelling_at,
+                token=token,
+            )
+            for i, (status, created_at, cancelling_at) in enumerate(seeded)
+        )
+
+        scrape = self.scrape_ok()
+
+        self.assertEqual(
+            scrape.samples("aqueduct_batches"),
+            {("in_progress",): 1, ("completed",): 1, ("cancelling",): 3},
+        )
+        self.assertAlmostEqual(
+            scrape.value("aqueduct_batches_cancelling_oldest_seconds"), 7200, delta=5
+        )
+
+    def test_no_cancelling_batch_reports_an_age_of_zero(self):
+        scrape = self.scrape_ok()
+
+        self.assertEqual(scrape.samples("aqueduct_batches"), {})
+        self.assertEqual(scrape.value("aqueduct_batches_cancelling_oldest_seconds"), 0)
+
     def test_days_not_aggregated_counts_the_gaps_since_the_first_aggregated_day(self):
         self.assertNotIn("aqueduct_usage_days_not_aggregated", self.scrape_ok().families)
 
@@ -212,6 +264,21 @@ class MetricsEndpointTests(GatewayIntegrationTestCase):
             scrape.samples("aqueduct_inflight_requests"), {("limited",): 0, ("default",): 0}
         )
 
+    def test_rpm_limit_only_for_models_with_one(self):
+        config = {
+            "model_list": [
+                {"model_name": "limited", "model_info": {"id": "limited", "rpm": 120}},
+                {"model_name": "unlimited", "model_info": {"id": "unlimited"}},
+            ]
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "router_config.yaml"
+            path.write_text(yaml.safe_dump(config))
+            with override_settings(LITELLM_ROUTER_CONFIG_FILE_PATH=path):
+                scrape = self.scrape_ok()
+
+        self.assertEqual(scrape.samples("aqueduct_model_rpm_limit"), {("limited",): 120})
+
     def test_redis_down_leaves_out_inflight_requests(self):
         self.redis.connection_pool.connection_kwargs["server"].connected = False
 
@@ -230,6 +297,8 @@ class MetricsEndpointTests(GatewayIntegrationTestCase):
 
         self.assertEqual(scrape.value("aqueduct_db_up"), 0)
         self.assertNotIn("aqueduct_requests_last_minute", scrape.families)
+        self.assertNotIn("aqueduct_batches", scrape.families)
+        self.assertNotIn("aqueduct_batches_cancelling_oldest_seconds", scrape.families)
         self.assertNotIn("aqueduct_usage_days_not_aggregated", scrape.families)
         self.assertEqual(scrape.value("aqueduct_redis_up"), 1)
         self.assertIn("aqueduct_inflight_requests", scrape.families)

@@ -80,9 +80,9 @@ async def batches(
 
         batch_list = [
             b
-            async for b in batch_qs.order_by("-created_at").select_related(
-                "input_file", "output_file", "error_file"
-            )
+            async for b in batch_qs.order_by("-created_at")
+            .select_related("input_file", "output_file", "error_file")
+            .defer("input_file__preview", "output_file__preview", "error_file__preview")
         ]
         unfinished = [b for b in batch_list if b.status in UNFINISHED_STATUSES]
         if unfinished:
@@ -187,11 +187,11 @@ async def batch(
     """
     try:
         if token.service_account:
-            batch_obj = await Batch.objects.select_related("input_file").aget(
+            batch_obj = await Batch.objects.select_related("input_file", "token").aget(
                 id=batch_id, token__service_account__team=token.service_account.team
             )
         else:
-            batch_obj = await Batch.objects.select_related("input_file").aget(
+            batch_obj = await Batch.objects.select_related("input_file", "token").aget(
                 id=batch_id, token__user=token.user
             )
     except Batch.DoesNotExist:

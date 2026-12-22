@@ -26,7 +26,11 @@ class UserFilesView(BaseAqueductView, TemplateView):
         context = super().get_context_data(**kwargs)
         profile = self.profile
 
-        files = FileObject.objects.filter(token__in=profile.my_tokens()).order_by("-created_at")
+        files = (
+            FileObject.objects.filter(token__in=profile.my_tokens())
+            .defer("preview")
+            .order_by("-created_at")
+        )
 
         for f in files:
             f.created_dt = datetime.fromtimestamp(f.created_at, tz=UTC)
@@ -37,6 +41,17 @@ class UserFilesView(BaseAqueductView, TemplateView):
             profile.manageable_tokens().values_list("id", flat=True)
         )
         return context
+
+
+class FilePreviewView(BaseAqueductView, View):
+    """Returns the stored preview for a file the current user can view."""
+
+    def get(self, request, *args, **kwargs) -> HttpResponse:
+        file = get_object_or_404(
+            FileObject.objects.filter(token__in=self.profile.my_tokens()).only("preview"),
+            pk=kwargs["id"],
+        )
+        return HttpResponse(file.preview, content_type="text/plain; charset=utf-8")
 
 
 class FileDeleteView(BaseAqueductView, View):

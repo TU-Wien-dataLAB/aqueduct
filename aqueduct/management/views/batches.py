@@ -30,38 +30,21 @@ class UserBatchesView(BaseAqueductView, TemplateView):
         batches = (
             Batch.objects.filter(token__in=profile.my_tokens())
             .select_related("input_file", "output_file", "error_file")
+            .defer("input_file__preview", "output_file__preview", "error_file__preview")
             .order_by("-created_at")
         )
 
         # Convert Unix timestamp to datetime for template date filter
         for b in batches:
             b.created_dt = datetime.fromtimestamp(b.created_at, tz=UTC)
-            # input file preview (first lines)
-            b.input_file_preview = b.input_file.preview or ""
             # short preview of file id for display
             raw_id = b.input_file.id
             if len(raw_id) > INPUT_FILE_ID_PREVIEW_THRESHOLD:
                 b.input_file_id_preview = f"{raw_id[:7]}...{raw_id[-5:]}"
             else:
                 b.input_file_id_preview = raw_id
-            # output file preview
-            if b.output_file:
-                b.output_file_preview = b.output_file.preview or ""
-                b.output_file_has_preview = bool(b.output_file_preview)
-                b.output_file_id_preview = b.output_file.id
-            else:
-                b.output_file_preview = ""
-                b.output_file_has_preview = False
-                b.output_file_id_preview = "-"
-            # error file preview
-            if b.error_file:
-                b.error_file_preview = b.error_file.preview or ""
-                b.error_file_has_preview = bool(b.error_file_preview)
-                b.error_file_id_preview = b.error_file.id
-            else:
-                b.error_file_preview = ""
-                b.error_file_has_preview = False
-                b.error_file_id_preview = "-"
+            b.output_file_id_preview = b.output_file.id if b.output_file else "-"
+            b.error_file_id_preview = b.error_file.id if b.error_file else "-"
             b.expires_dt = b.expires_at and datetime.fromtimestamp(b.expires_at, tz=UTC)
 
         context["batches"] = batches

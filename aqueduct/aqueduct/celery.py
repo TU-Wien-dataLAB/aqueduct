@@ -77,7 +77,7 @@ def delete_expired_files_and_batches(self: object) -> None:
         logger.warning("Files API not configured - will skip upstream deletion")
 
     # Expired files
-    files_qs = FileObject.objects.filter(expires_at__isnull=False, expires_at__lt=now_ts)
+    files_qs = FileObject.objects.filter(expires_at__isnull=False, expires_at__lt=now_ts).only("id")
     files_list = list(files_qs)
     files_count = len(files_list)
     upstream_deleted = 0

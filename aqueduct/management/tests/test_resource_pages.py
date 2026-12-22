@@ -2,7 +2,9 @@ import time
 from pathlib import Path
 
 from django.conf import settings
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from gateway.tests.utils.test_runner import get_shared_mock_server
@@ -105,6 +107,67 @@ class FilesPageTest(ResourcePagesTestBase):
         self.assertContains(response, "batch-busy.jsonl feeds a running batch.")
         self.assertTrue(FileObject.objects.filter(id=running.input_file.id).exists())
 
+    def test_files_page_defers_preview_and_size_does_not_grow_with_preview(self):
+        self.own_file.preview = "short preview"
+        self.own_file.save(update_fields=["preview"])
+        self.team_file.preview = "team short"
+        self.team_file.save(update_fields=["preview"])
+
+        client = self.as_user(self.member)
+        with CaptureQueriesContext(connection) as queries:
+            small_page = client.get(reverse("files"))
+        self.assertEqual(small_page.status_code, 200)
+        file_queries = [q["sql"] for q in queries if "management_fileobject" in q["sql"]]
+        self.assertTrue(file_queries)
+        for sql in file_queries:
+            self.assertNotIn("preview", sql)
+
+        self.own_file.preview = "x" * 16_000
+        self.own_file.save(update_fields=["preview"])
+        self.team_file.preview = "y" * 16_000
+        self.team_file.save(update_fields=["preview"])
+
+        large_page = client.get(reverse("files"))
+        self.assertEqual(large_page.status_code, 200)
+        self.assertEqual(len(large_page.content), len(small_page.content))
+        self.assertNotContains(large_page, "x" * 100)
+        self.assertNotContains(large_page, "y" * 100)
+        self.assertContains(large_page, reverse("file_preview", args=[self.own_file.id]))
+        self.assertContains(large_page, reverse("file_preview", args=[self.team_file.id]))
+
+    def test_file_preview_endpoint_enforces_ownership_and_returns_plain_text(self):
+        self.own_file.preview = "line 1\nline 2"
+        self.own_file.save(update_fields=["preview"])
+        self.team_file.preview = "team preview"
+        self.team_file.save(update_fields=["preview"])
+        self.foreign_file.preview = "secret preview"
+        self.foreign_file.save(update_fields=["preview"])
+
+        own_url = reverse("file_preview", args=[self.own_file.id])
+        team_url = reverse("file_preview", args=[self.team_file.id])
+        foreign_url = reverse("file_preview", args=[self.foreign_file.id])
+
+        unauthenticated = self.client.get(own_url)
+        self.assertEqual(unauthenticated.status_code, 302)
+        self.assertNotIn(b"line 1", unauthenticated.content)
+
+        member_client = self.as_user(self.member)
+        own_resp = member_client.get(own_url)
+        self.assertEqual(own_resp.status_code, 200)
+        self.assertTrue(own_resp["Content-Type"].startswith("text/plain"))
+        self.assertEqual(own_resp.content.decode(), "line 1\nline 2")
+
+        team_resp = member_client.get(team_url)
+        self.assertEqual(team_resp.status_code, 200)
+        self.assertTrue(team_resp["Content-Type"].startswith("text/plain"))
+        self.assertEqual(team_resp.content.decode(), "team preview")
+
+        self.assertEqual(member_client.get(foreign_url).status_code, 404)
+        self.assertEqual(self.as_user(self.solo).get(own_url).status_code, 404)
+        self.assertEqual(
+            member_client.get(reverse("file_preview", args=["nonexistent"])).status_code, 404
+        )
+
 
 class BatchesPageTest(ResourcePagesTestBase):
     def url(self, batch: Batch) -> str:
@@ -145,6 +208,65 @@ class BatchesPageTest(ResourcePagesTestBase):
         for batch in (done, foreign):
             with self.subTest(batch=batch.id):
                 self.assertEqual(self.as_user(self.member).post(self.url(batch)).status_code, 404)
+
+    def test_batches_page_defers_previews_and_size_does_not_grow_with_preview(self):
+        batch = self.batch(self.member_key, "batch-preview", "completed")
+        batch.output_file = self.file(self.member_key, "batch-preview-output.jsonl")
+        batch.error_file = self.file(self.member_key, "batch-preview-errors.jsonl")
+        batch.save()
+        for f, text in (
+            (batch.input_file, "small in"),
+            (batch.output_file, "small out"),
+            (batch.error_file, "small err"),
+        ):
+            f.preview = text
+            f.save(update_fields=["preview"])
+
+        client = self.as_user(self.member)
+        with CaptureQueriesContext(connection) as queries:
+            small_page = client.get(reverse("batches"))
+        self.assertEqual(small_page.status_code, 200)
+        batch_queries = [q["sql"] for q in queries if "management_batch" in q["sql"]]
+        self.assertTrue(batch_queries)
+        for sql in batch_queries:
+            self.assertNotIn("preview", sql)
+
+        for f, ch in ((batch.input_file, "i"), (batch.output_file, "o"), (batch.error_file, "e")):
+            f.preview = ch * 16_000
+            f.save(update_fields=["preview"])
+
+        large_page = client.get(reverse("batches"))
+        self.assertEqual(large_page.status_code, 200)
+        self.assertEqual(len(large_page.content), len(small_page.content))
+        self.assertNotContains(large_page, "i" * 100)
+        self.assertNotContains(large_page, "o" * 100)
+        self.assertNotContains(large_page, "e" * 100)
+        for f in (batch.input_file, batch.output_file, batch.error_file):
+            self.assertContains(large_page, reverse("file_preview", args=[f.id]))
+
+    def test_batch_files_previews_are_accessible_to_team_members(self):
+        batch = self.batch(self.pipeline_key, "batch-team-preview", "completed")
+        batch.output_file = self.file(self.pipeline_key, "batch-team-output.jsonl")
+        batch.error_file = self.file(self.pipeline_key, "batch-team-errors.jsonl")
+        batch.save()
+        for f, text in (
+            (batch.input_file, "team input"),
+            (batch.output_file, "team output"),
+            (batch.error_file, "team error"),
+        ):
+            f.preview = text
+            f.save(update_fields=["preview"])
+
+        for f, expected in (
+            (batch.input_file, "team input"),
+            (batch.output_file, "team output"),
+            (batch.error_file, "team error"),
+        ):
+            url = reverse("file_preview", args=[f.id])
+            resp = self.as_user(self.teammate).get(url)
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.content.decode(), expected)
+            self.assertEqual(self.as_user(self.solo).get(url).status_code, 404)
 
 
 class VectorStoresAndMCPTest(ResourcePagesTestBase):

@@ -207,6 +207,37 @@ class WebScalingTests(unittest.TestCase):
             self.assertIn(limits, container["env"])
             self.assertNotIn("LITELLM_REDIS_URL", {item["name"] for item in container["env"]})
 
+    def test_web_sets_malloc_arena_max_default_and_allows_override(self):
+        default = render()
+        web_pod = default["Deployment", "test"]["spec"]["template"]["spec"]
+        self.assertIn({"name": "MALLOC_ARENA_MAX", "value": "2"}, web_pod["containers"][0]["env"])
+        self.assertEqual(web_pod["initContainers"][0]["env"], web_pod["containers"][0]["env"])
+        for name in ("test-celery-worker", "test-celery-beat"):
+            env = default["Deployment", name]["spec"]["template"]["spec"]["containers"][0]["env"]
+            self.assertNotIn("MALLOC_ARENA_MAX", {item["name"] for item in env})
+
+        overridden = render({"web": {"extraEnv": [{"name": "MALLOC_ARENA_MAX", "value": "4"}]}})
+        web_env = overridden["Deployment", "test"]["spec"]["template"]["spec"]["containers"][0]["env"]
+        self.assertEqual(
+            [item for item in web_env if item["name"] == "MALLOC_ARENA_MAX"],
+            [{"name": "MALLOC_ARENA_MAX", "value": "4"}],
+        )
+
+        global_override = render({"env": [{"name": "MALLOC_ARENA_MAX", "value": "4"}]})
+        global_env = global_override["Deployment", "test"]["spec"]["template"]["spec"]["containers"][0]["env"]
+        self.assertEqual(
+            [item for item in global_env if item["name"] == "MALLOC_ARENA_MAX"],
+            [{"name": "MALLOC_ARENA_MAX", "value": "4"}],
+        )
+
+    def test_default_memory_limits_are_set_for_web_and_celery_roles(self):
+        resources = render()
+        for name in ("test", "test-celery-worker", "test-celery-beat"):
+            with self.subTest(name=name):
+                container_resources = resources["Deployment", name]["spec"]["template"]["spec"]["containers"][0]["resources"]
+                self.assertIn("memory", container_resources.get("limits", {}))
+                self.assertNotIn("cpu", container_resources.get("limits", {}))
+
 
 class ConnectionFileTests(unittest.TestCase):
     def test_mcp_config_defaults_to_no_servers_so_the_resource_sync_succeeds(self):

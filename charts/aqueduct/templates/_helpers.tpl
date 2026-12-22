@@ -39,6 +39,24 @@ topologySpreadConstraints:
 {{- end -}}
 {{- end -}}
 
+{{/* Role-specific environment variables for the web pod. */}}
+{{- define "aqueduct.webEnv" -}}
+{{- $hasMallocArena := false -}}
+{{- range (concat (.Values.env | default list) (.Values.web.extraEnv | default list)) -}}
+{{- if eq .name "MALLOC_ARENA_MAX" -}}
+{{- $hasMallocArena = true -}}
+{{- end -}}
+{{- end -}}
+{{- $lines := list -}}
+{{- if not $hasMallocArena -}}
+{{- $lines = append $lines "- name: MALLOC_ARENA_MAX\n  value: \"2\"" -}}
+{{- end -}}
+{{- with include "aqueduct.metricsEnv" . -}}
+{{- $lines = append $lines . -}}
+{{- end -}}
+{{- join "\n" $lines -}}
+{{- end -}}
+
 {{- define "aqueduct.trustedCa.installInit" -}}
 {{- $trustedCa := .Values.trustedCa | default dict -}}
 {{- if $trustedCa.existingSecret }}

@@ -85,10 +85,13 @@ celery:
   beatDatabasePool:
     minSize: 0
     maxSize: 2
+  # Initial requests and memory limit, not measured capacity guarantees. Adjust after staging measurements.
   beatResources:
     requests:
       cpu: 100m
       memory: 256Mi
+    limits:
+      memory: 512Mi
   beatContainerSecurityContext:
     allowPrivilegeEscalation: false
     capabilities:
@@ -110,10 +113,13 @@ celery:
     databasePool:
       minSize: 0
       maxSize: 2
+    # Initial requests and memory limit, not measured capacity guarantees. Adjust after staging measurements.
     resources:
       requests:
         cpu: 250m
         memory: 1Gi
+      limits:
+        memory: 2Gi
     containerSecurityContext:
       allowPrivilegeEscalation: false
       capabilities:
@@ -163,6 +169,8 @@ web:
   affinity: {}
   # Set selectors to app: <release>, component: web to spread only this release.
   topologySpreadConstraints: []
+  # Extra environment variables appended to the web container. MALLOC_ARENA_MAX defaults to "2"
+  # on web pods to limit glibc arena retention; override it here if needed.
   extraEnv: []
   # Seconds the web container keeps serving after its pod starts terminating, before daphne gets
   # SIGTERM. Kubernetes stops the container and removes the pod from the Service endpoints at the
@@ -173,11 +181,13 @@ web:
   databasePool:
     minSize: 0
     maxSize: 10
-  # Initial requests, not measured capacity guarantees. Set limits after staging measurements.
+  # Initial requests and memory limit, not measured capacity guarantees. Adjust after staging measurements.
   resources:
     requests:
       cpu: "1"
       memory: 4Gi
+    limits:
+      memory: 6Gi
   containerSecurityContext:
     allowPrivilegeEscalation: false
     capabilities:

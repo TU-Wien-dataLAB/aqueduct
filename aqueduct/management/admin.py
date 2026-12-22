@@ -502,6 +502,7 @@ class TeamAdminForm(forms.ModelForm):
             "name",
             "description",
             "org",
+            "additional_orgs",
             "requests_per_minute",
             "input_tokens_per_minute",
             "output_tokens_per_minute",
@@ -535,7 +536,7 @@ class TeamAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
     actions: ClassVar[list] = [sync_oauth_team_names_action]
 
     fieldsets: ClassVar[tuple] = (
-        (None, {"fields": ("name", "description", "org")}),
+        (None, {"fields": ("name", "description", "org", "additional_orgs")}),
         (
             "Rate Limits",
             {
@@ -585,7 +586,7 @@ class TeamAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
                 (
                     None,
                     {
-                        "fields": ("name", "description", "org"),
+                        "fields": ("name", "description", "org", "additional_orgs"),
                         "description": "This team is managed by OAuth synchronization. "
                         "To update the team name, adjust the config snippet's "
                         "display_team_names() method and use the 'Sync OAuth team names' "

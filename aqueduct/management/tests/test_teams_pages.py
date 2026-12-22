@@ -86,7 +86,7 @@ class TeamPageTest(RoleWorld):
         for name in ("", "newcomer", "latecomer"):
             if name:  # Each one more person to add to the team.
                 make_user(name, self.org)
-            with self.subTest(newcomer=name), self.assertNumQueries(22):
+            with self.subTest(newcomer=name), self.assertNumQueries(23):
                 page = self.page(self.org_admin)
         self.assertContains(page, "latecomer@example.com")
         self.assertContains(page, "member@example.com")

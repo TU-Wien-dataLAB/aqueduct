@@ -155,10 +155,9 @@ class TeamAdminManagementView(OrgAdminRequiredMixin, BaseTeamView, View):
         # BaseAqueductView/OrgAdminRequiredMixin
         profile_id = request.POST.get("profile_id")
         action = request.POST.get("action")
-        # Ensure the profile being managed belongs to the same org as the team (and the admin)
         profile = get_object_or_404(
-            UserProfile, id=profile_id, org=self.team_org
-        )  # Use team_org for consistency
+            UserProfile, id=profile_id, org_id__in=self.team.hosted_org_ids()
+        )
 
         # OrgAdminRequiredMixin already confirmed the requesting user is an org admin.
         # Check if the target profile is the org admin themself (no-op)
@@ -266,9 +265,9 @@ class TeamDetailView(BaseTeamView, DetailView):
         )
 
         current_member_profile_ids = self.team.member_profiles.values_list("id", flat=True)
-        # Show profiles from the TEAM's org, not necessarily the user's org if different
         context["available_profiles"] = (
-            self.team_org.user_profiles.exclude(id__in=current_member_profile_ids)
+            UserProfile.objects.filter(org__id__in=self.team.hosted_org_ids())
+            .exclude(id__in=current_member_profile_ids)
             .select_related("user")
             .order_by("pk")
         )
@@ -308,12 +307,9 @@ class TeamDetailView(BaseTeamView, DetailView):
         # --- Action: Add User ---
         if user_profile_id_to_add:
             try:
-                # Verify the profile exists and belongs to the *same organization*
-                # as the team (which should match the admin's org unless they are superuser).
+                # Verify the profile exists and belongs to one of the orgs the team hosts.
                 profile_to_add = get_object_or_404(
-                    UserProfile,
-                    id=user_profile_id_to_add,
-                    org=self.team_org,  # Ensures org consistency with the team
+                    UserProfile, id=user_profile_id_to_add, org_id__in=self.team.hosted_org_ids()
                 )
                 if team.member_profiles.filter(id=profile_to_add.id).exists():
                     messages.warning(
@@ -336,11 +332,8 @@ class TeamDetailView(BaseTeamView, DetailView):
         # --- Action: Remove User ---
         elif user_profile_id_to_remove:
             try:
-                # Verify the profile exists and is part of the team's org before checking membership
                 profile_to_remove = get_object_or_404(
-                    UserProfile,
-                    id=user_profile_id_to_remove,
-                    org=self.team_org,  # Ensures they are in the correct org
+                    UserProfile, id=user_profile_id_to_remove, org_id__in=self.team.hosted_org_ids()
                 )
 
                 # --- Critical Check: Prevent removal if user owns SA tokens in this team ---

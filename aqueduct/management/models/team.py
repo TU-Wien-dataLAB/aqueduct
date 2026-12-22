@@ -12,6 +12,8 @@ class Team(LimitMixin, models.Model):
 
     org = models.ForeignKey(Org, on_delete=models.CASCADE, related_name="teams")
 
+    additional_orgs = models.ManyToManyField(Org, blank=True, related_name="hosted_teams")
+
     oauth_group_name = models.CharField(
         verbose_name="OAuth group name",
         max_length=255,
@@ -31,3 +33,11 @@ class Team(LimitMixin, models.Model):
     def managed_by_oauth(self) -> bool:
         """Returns True if this team is managed by OAuth group synchronization."""
         return bool(self.oauth_group_name)
+
+    def hosted_org_ids(self) -> list[int]:
+        """The orgs whose users this team hosts: its own org plus ``additional_orgs``."""
+        return [self.org_id, *self.additional_orgs.values_list("id", flat=True)]
+
+    def hosts_org(self, org_id: int) -> bool:
+        """Whether this team hosts users of ``org_id`` (its own org or an ``additional_org``)."""
+        return self.org_id == org_id or self.additional_orgs.filter(id=org_id).exists()

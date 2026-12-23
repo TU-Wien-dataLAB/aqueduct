@@ -44,10 +44,9 @@ from hypothesis.stateful import (
     run_state_machine_as_test,
 )
 
-from gateway.decorators.limits import (
+from gateway.decorators.limits import check_concurrency_limits
+from gateway.scheduler import (
     RedisConcurrencyLimiter,
-    check_model_concurrency_limits,
-    check_token_concurrency_limits,
     model_concurrency_key,
     model_concurrency_limit,
     token_concurrency_key,
@@ -223,7 +222,7 @@ class Held:
 
 
 class RequestMachine(_FakeRedisMachine):
-    """Sends requests through both concurrency decorators, in production order."""
+    """Sends requests through the concurrency decorator, as views do."""
 
     names = Bundle("names")
     in_view = Bundle("in_view")
@@ -234,7 +233,7 @@ class RequestMachine(_FakeRedisMachine):
         self.setup = SimpleNamespace(config={}, names={}, limits={})
         self.tokens: list[Token] = []
         self.held: list[Held] = []
-        self._start(patch("gateway.decorators.limits.get_limiter", return_value=self.limiter))
+        self._start(patch("gateway.scheduler.get_limiter", return_value=self.limiter))
         self._start(patch("gateway.config.get_router_config", lambda: self.setup.config))
 
     @initialize(
@@ -265,8 +264,7 @@ class RequestMachine(_FakeRedisMachine):
         )
 
     def _view(self, held):
-        @check_token_concurrency_limits
-        @check_model_concurrency_limits
+        @check_concurrency_limits
         async def view(request, **kwargs):
             held.entered.set()
             await held.finish.wait()

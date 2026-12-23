@@ -11,7 +11,7 @@ from django.test import override_settings
 from django.utils import timezone
 from prometheus_client.parser import text_string_to_metric_families
 
-from gateway.decorators.limits import model_concurrency_key
+from gateway.scheduler import model_concurrency_key
 from gateway.tests.utils.base import GatewayIntegrationTestCase
 from management.models import Batch, BatchStatus, FileObject, Request, Token
 

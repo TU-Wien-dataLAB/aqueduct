@@ -26,8 +26,8 @@ from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 from prometheus_client.metrics_core import Metric
 from prometheus_client.registry import Collector
 
+from gateway import scheduler
 from gateway.config import get_model_rpm, get_router_config
-from gateway.decorators import limits
 from management.models import Batch, BatchStatus, Request
 
 log = logging.getLogger("aqueduct")
@@ -57,7 +57,7 @@ def _models() -> list[str]:
     """The router config's models, by the name their concurrency leases use."""
     try:
         names = (entry["model_name"] for entry in get_router_config().get("model_list", []))
-        return list(dict.fromkeys(limits.model_concurrency_name(name) for name in names))
+        return list(dict.fromkeys(scheduler.model_concurrency_name(name) for name in names))
     except Exception as e:
         log.warning("Metrics: no models, router config unavailable: %r", e)
         return []
@@ -127,7 +127,7 @@ def _read_database() -> tuple[bool, DatabaseReading | None]:
 
 async def _read_redis(keys: list[str]) -> tuple[bool, list[int] | None]:
     """Whether Redis answers, and the number of unexpired leases under each key."""
-    limiter = limits.get_limiter()
+    limiter = scheduler.get_limiter()
     up = False
     try:
         async with asyncio.timeout(REDIS_TIMEOUT):
@@ -188,7 +188,7 @@ def _requests_last_minute(rows: list[tuple[str, int | None, int]], models: list[
     # Without models, the router config is unavailable to resolve names with.
     for requested, status_code, count in rows if models else ():
         # Requests store the name the client sent, which may be an alias.
-        model = limits.model_concurrency_name(requested)
+        model = scheduler.model_concurrency_name(requested)
         if model in models:
             counts[model, "pending" if status_code is None else str(status_code)] += count
     family = GaugeMetricFamily(
@@ -243,7 +243,7 @@ def _collect() -> Iterator[Metric]:
         yield from _batch_metrics(reading)
 
     redis_up, inflight = async_to_sync(_read_redis)(
-        [limits.model_concurrency_key(model) for model in models]
+        [scheduler.model_concurrency_key(model) for model in models]
     )
     yield GaugeMetricFamily(
         "aqueduct_redis_up",
@@ -266,7 +266,7 @@ def _collect() -> Iterator[Metric]:
         labels=["model"],
     )
     for model in models:
-        limit.add_metric([model], limits.model_concurrency_limit(model))
+        limit.add_metric([model], scheduler.model_concurrency_limit(model))
     yield limit
 
     rpm_limit = GaugeMetricFamily(

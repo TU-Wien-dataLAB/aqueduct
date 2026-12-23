@@ -18,8 +18,8 @@ from django.test import TransactionTestCase, override_settings
 from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 
-from gateway.decorators import check_token_concurrency_limits, log_request
-from gateway.decorators.limits import RedisConcurrencyLimiter, token_concurrency_key
+from gateway.decorators import check_concurrency_limits, log_request
+from gateway.scheduler import RedisConcurrencyLimiter, token_concurrency_key
 from gateway.tests.test_log_request_cancel import _make_request
 from management.models import Token
 
@@ -129,8 +129,8 @@ class LogRequestStreamTests(TransactionTestCase):
                 async def streaming_view(request, *args, stream=stream, **kwargs):
                     return StreamingHttpResponse(stream(), content_type="text/event-stream")
 
-                with patch("gateway.decorators.limits.get_limiter", return_value=limiter):
-                    response = await log_request(check_token_concurrency_limits(streaming_view))(
+                with patch("gateway.scheduler.get_limiter", return_value=limiter):
+                    response = await log_request(check_concurrency_limits(streaming_view))(
                         _make_request(),
                         token=self.token,
                         pydantic_model=None,

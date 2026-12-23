@@ -4,9 +4,8 @@ from gateway.decorators.body import FileSizeError, ensure_usage, parse_body, res
 from gateway.decorators.errors import catch_router_exceptions
 from gateway.decorators.files import process_batch_file, require_files_api_client
 from gateway.decorators.limits import (
-    check_model_concurrency_limits,
+    check_concurrency_limits,
     check_model_rate_limits,
-    check_token_concurrency_limits,
     check_token_rate_limits,
 )
 from gateway.decorators.log import log_request
@@ -21,11 +20,10 @@ from gateway.decorators.responses import check_tool_availability, validate_respo
 __all__ = [
     "FileSizeError",
     "catch_router_exceptions",
+    "check_concurrency_limits",
     "check_mcp_server_availability",
     "check_model_availability",
-    "check_model_concurrency_limits",
     "check_model_rate_limits",
-    "check_token_concurrency_limits",
     "check_token_rate_limits",
     "check_tool_availability",
     "ensure_usage",

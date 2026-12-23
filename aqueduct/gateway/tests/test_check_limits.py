@@ -914,7 +914,6 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                     AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=limit == "model",
                 ),
             ):
-                decorator = check_concurrency_limits
                 redis = FakeRedis(server=FakeServer(), decode_responses=True)
                 limiter = RedisConcurrencyLimiter(redis)
                 token = Token(id=1, name="cancelled", concurrent_requests_limit=1)
@@ -932,17 +931,21 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                     return HttpResponse()
 
                 with patch("gateway.scheduler.get_limiter", return_value=limiter):
-                    task = asyncio.create_task(decorator(blocked_view)(request, **kwargs))
+                    task = asyncio.create_task(
+                        check_concurrency_limits(blocked_view)(request, **kwargs)
+                    )
                     try:
                         # Entry into the view proves acquisition has completed.
                         await asyncio.wait_for(entered.wait(), timeout=1)
-                        rejected = await decorator(healthy_view)(request, **kwargs)
+                        rejected = await check_concurrency_limits(healthy_view)(request, **kwargs)
                         self.assertEqual(rejected.status_code, 429)
                         task.cancel()
                         with self.assertRaises(asyncio.CancelledError):
                             await task
 
-                        replacement = await decorator(healthy_view)(request, **kwargs)
+                        replacement = await check_concurrency_limits(healthy_view)(
+                            request, **kwargs
+                        )
                         self.assertEqual(replacement.status_code, 200)
                     finally:
                         finish.set()

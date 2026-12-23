@@ -184,6 +184,10 @@ class Slot:
         self._release_task: asyncio.Task[None] | None = None
         self._streaming = False
 
+    def add(self, lease: _Lease) -> None:
+        """Hold one more lease, taken for this request."""
+        self._leases.append(lease)
+
     async def __aenter__(self) -> "Slot":
         return self
 
@@ -298,5 +302,5 @@ class Scheduler:
         lease = await self._limiter.acquire(key, limit)
         if lease is None:
             return False
-        slot._leases.append(_Lease(key, lease))
+        slot.add(_Lease(key, lease))
         return True

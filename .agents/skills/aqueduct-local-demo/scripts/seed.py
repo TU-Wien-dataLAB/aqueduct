@@ -202,7 +202,7 @@ def add_requests(count: int) -> None:
                     output_tokens=output_tokens,
                     reasoning_tokens=output_tokens // 2 if text and rng.random() < 0.3 else 0,
                     response_time_ms=response_ms,
-                    queue_time_ms=rng.choice((0, 0, 0, rng.randint(50, 20000))),
+                    queue_time_ms=0,
                     processing_time_ms=response_ms // 20 if ok else None,
                     user_agent=agents[token.id],
                     ip_address="127.0.0.1",

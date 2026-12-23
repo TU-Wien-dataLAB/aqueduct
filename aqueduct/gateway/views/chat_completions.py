@@ -36,10 +36,10 @@ from management.models import Request
 @tos_accepted
 @parse_body(model=TypeAdapter(openai.types.chat.CompletionCreateParams))
 @log_request
-@check_token_concurrency_limits
-@check_model_concurrency_limits
 @check_token_rate_limits
 @check_model_rate_limits
+@check_token_concurrency_limits
+@check_model_concurrency_limits
 @process_file_content
 @ensure_usage
 @resolve_alias

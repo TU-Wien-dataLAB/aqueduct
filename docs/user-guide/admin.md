@@ -249,6 +249,11 @@ renaming the model.
   This limit is shared by all requests to the same model, including across aliases
   and tokens.
 
+Limits are checked in this order: the token's rate limits, the model's `rpm`, the
+token's concurrent requests limit, then the model's `max_parallel_requests`. A request
+over a rate limit is rejected before it takes a concurrency slot, and a request
+rejected for concurrency still counts against the rate limits.
+
 ## Model and MCP Server Access
 
 Every model and MCP server in the connection files has an access record in the

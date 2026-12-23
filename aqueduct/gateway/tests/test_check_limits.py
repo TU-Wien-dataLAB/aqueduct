@@ -19,6 +19,7 @@ from openai.types.chat import ChatCompletion
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from gateway.config import get_model_max_parallel_requests
+from gateway.decorators import limits as limits_module
 from gateway.decorators.limits import (
     RedisConcurrencyLimiter,
     check_model_concurrency_limits,
@@ -495,6 +496,56 @@ class TokenRateLimitTest(ChatCompletionsBase):
             "check_rate_limits must not query the Request table; found: "
             + " | ".join(request_table_reads),
         )
+
+
+@override_settings(
+    AQUEDUCT_RATE_LIMIT_ENABLED=True,
+    AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
+    AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
+)
+class LimitCheckOrderTest(ChatCompletionsBase):
+    """Rate limits are checked before concurrency limits, so an over-limit request
+    is rejected before it takes any slot."""
+
+    @async_to_sync
+    async def test_rate_limited_request_takes_no_slot(self):
+        token = await Token.objects.aget(key_hash=Token._hash_key(self.AQUEDUCT_ACCESS_TOKEN))
+        token.requests_per_minute = 1
+        token.concurrent_requests_limit = 1
+        await token.asave(update_fields=["requests_per_minute", "concurrent_requests_limit"])
+
+        held = await self._send_chat_completion_streaming(self.MESSAGES, max_completion_tokens=5)
+        self.assertEqual(held.status_code, 200)
+        try:
+            limiter = limits_module.get_limiter()
+            with patch.object(limiter, "acquire", wraps=limiter.acquire) as acquire:
+                blocked = await self._send_chat_completion_streaming(
+                    self.MESSAGES, max_completion_tokens=5
+                )
+            # Over both the rate limit and the concurrency limit: the rate limit wins.
+            self.assertEqual(blocked.status_code, 429)
+            self.assertEqual(blocked.json()["error"]["code"], "key_rate_limit_exceeded")
+            acquire.assert_not_called()
+        finally:
+            await _read_streaming_response_lines(held)
+
+    @async_to_sync
+    async def test_model_rate_limited_request_takes_no_slot(self):
+        with patch("gateway.decorators.limits.get_model_rpm", return_value=1):
+            first = await self._send_chat_completion_streaming(
+                self.MESSAGES, max_completion_tokens=5
+            )
+            self.assertEqual(first.status_code, 200)
+            await _read_streaming_response_lines(first)
+
+            limiter = limits_module.get_limiter()
+            with patch.object(limiter, "acquire", wraps=limiter.acquire) as acquire:
+                blocked = await self._send_chat_completion_streaming(
+                    self.MESSAGES, max_completion_tokens=5
+                )
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(blocked.json()["error"]["code"], "model_rate_limit_exceeded")
+        acquire.assert_not_called()
 
 
 @override_settings(

@@ -33,10 +33,10 @@ from management.models import Request
 @tos_accepted
 @parse_body(model=TypeAdapter(openai.types.audio.SpeechCreateParams))
 @log_request
-@check_token_concurrency_limits
-@check_model_concurrency_limits
 @check_token_rate_limits
 @check_model_rate_limits
+@check_token_concurrency_limits
+@check_model_concurrency_limits
 @resolve_alias
 @ensure_usage
 @check_model_availability

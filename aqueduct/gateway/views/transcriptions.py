@@ -40,10 +40,10 @@ class TranscriptionCreateParams(RootModel):  # type: ignore[type-arg]
 @tos_accepted
 @parse_body(model=TypeAdapter(TranscriptionCreateParams))
 @log_request
-@check_token_concurrency_limits
-@check_model_concurrency_limits
 @check_token_rate_limits
 @check_model_rate_limits
+@check_token_concurrency_limits
+@check_model_concurrency_limits
 @resolve_alias
 @check_model_availability
 @catch_router_exceptions

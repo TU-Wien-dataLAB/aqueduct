@@ -52,10 +52,10 @@ ImageParams = ImageGenerateParamsWithSeed | ImageGenerateStreamingParamsWithSeed
 @tos_accepted
 @parse_body(model=TypeAdapter(ImageParams, config=ConfigDict(extra="forbid")))
 @log_request
-@check_token_concurrency_limits
-@check_model_concurrency_limits
 @check_token_rate_limits
 @check_model_rate_limits
+@check_token_concurrency_limits
+@check_model_concurrency_limits
 @resolve_alias
 @check_model_availability
 @catch_router_exceptions

@@ -34,10 +34,10 @@ from management.models import Request, Token
 @tos_accepted
 @parse_body(model=TypeAdapter(openai.types.decision_create_params.DecisionCreateParams))
 @log_request
-@check_token_concurrency_limits
-@check_model_concurrency_limits
 @check_token_rate_limits
 @check_model_rate_limits
+@check_token_concurrency_limits
+@check_model_concurrency_limits
 @resolve_alias
 @check_model_availability
 @catch_router_exceptions

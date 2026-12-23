@@ -77,10 +77,10 @@ class SystemOneRequest(BaseModel):
 @token_authenticated(token_auth_only=True)
 @tos_accepted
 @parse_body(model=TypeAdapter(SystemOneRequest))
-@check_token_concurrency_limits
-@check_model_concurrency_limits
 @check_token_rate_limits
 @check_model_rate_limits
+@check_token_concurrency_limits
+@check_model_concurrency_limits
 @resolve_alias
 @check_model_availability
 @log_request

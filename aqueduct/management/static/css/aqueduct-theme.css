@@ -195,12 +195,12 @@ a.row-link:focus-visible::after { outline: 3px solid var(--aq-link); outline-off
    the name column takes the rest. --min is the fixed columns plus 200px for the name, so a table never squeezes a name and the
    card scrolls only where the window cannot hold it. The token bar needs a 1440px window. */
 .usage-table { table-layout: fixed; min-width: var(--min); --min: 744px; --input: 6.5rem; --cached: 6.25rem; --output: 7.25rem; --requests: 5.5rem; --failed: 4.5rem; --time: 6.5rem; --share: 4rem; }
-.usage-table.by-model { --min: 848px; }
+.usage-table.by-model { --min: 952px; }
 .usage-table .c-bar { width: 14%; }
 .usage-table .c-input { width: var(--input); } .usage-table .c-cached { width: var(--cached); } .usage-table .c-output { width: var(--output); }
 .usage-table .c-requests { width: var(--requests); } .usage-table .c-failed { width: var(--failed); } .usage-table .c-time { width: var(--time); } .usage-table .c-share { width: var(--share); }
 @media (width < 90rem) { .usage-table .c-bar { display: none; } }
-@media (width >= 90rem) { .usage-table { --min: 904px; } .usage-table.by-model { --min: 1008px; } }
+@media (width >= 90rem) { .usage-table { --min: 904px; } .usage-table.by-model { --min: 1112px; } }
 
 .copy-field { display: flex; align-items: center; gap: .25rem; min-width: 0; height: 2.5rem; padding: 0 .25rem 0 .75rem;
   border: 1px solid var(--color-base-300); border-radius: var(--radius-field); background: var(--color-base-100);

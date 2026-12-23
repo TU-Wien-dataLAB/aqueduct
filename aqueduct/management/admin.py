@@ -663,6 +663,7 @@ class RequestAdmin(admin.ModelAdmin):
         "reasoning_tokens",
         "status_code",
         "response_time_ms",
+        "queue_time_ms",
         "processing_time_ms",
         "model",
         "token__name",

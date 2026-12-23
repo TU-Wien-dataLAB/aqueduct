@@ -63,6 +63,8 @@ def log_request(view_func: AsyncView) -> AsyncView:
             user_agent=request.headers.get("User-Agent", ""),
             ip_address=client_ip(request.META),
             user_id=kwargs.get("user_id", ""),
+            # No request waits in line for a concurrency slot yet.
+            queue_time_ms=0,
             # path, Status, time, usage set later in the view or processing steps
         )
         # Calculate and set path (ensure leading slash)

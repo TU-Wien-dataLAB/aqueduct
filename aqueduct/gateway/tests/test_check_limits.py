@@ -470,6 +470,16 @@ class TokenRateLimitTest(ChatCompletionsBase):
         self.assertEqual(rejected.model, self.model)
         self.assertEqual(rejected.path, self.url)
 
+    def test_logged_requests_record_queue_time(self):
+        """Served and rejected requests both log a queue time; nothing waits in line yet."""
+        self._setup_limits("token", "requests_per_minute", 1)
+        self.assertEqual(self._send_chat_completion(self.MESSAGES).status_code, 200)
+        self.assertEqual(self._send_chat_completion(self.MESSAGES).status_code, 429)
+        self.assertEqual(
+            sorted(Request.objects.values_list("status_code", "queue_time_ms")),
+            [(200, 0), (429, 0)],
+        )
+
     def test_check_rate_limits_uses_no_request_table_sql(self):
         """A rate-limited (429) request does not read ``management_request``.
 

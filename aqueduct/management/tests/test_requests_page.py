@@ -73,11 +73,11 @@ class RequestLogExtrasTest(RoleWorld):
     def setUpTestData(cls):
         super().setUpTestData()
         now = timezone.now()
-        for path, model, status, minutes_ago, output in (
-            ("/v1/chat/completions", "gpt-4.1-nano", 200, 5, 30),
-            ("/v1/chat/completions", "gpt-4.1-nano", 429, 10, 0),
-            ("/v1/embeddings", "text-embedding-ada-002", 200, 90, 10),
-            ("/v1/audio/speech", "gpt-4o-mini-tts", 500, 60 * 30, 20),
+        for path, model, status, minutes_ago, output, queue_ms in (
+            ("/v1/chat/completions", "gpt-4.1-nano", 200, 5, 30, 2500),
+            ("/v1/chat/completions", "gpt-4.1-nano", 429, 10, 0, 30000),
+            ("/v1/embeddings", "text-embedding-ada-002", 200, 90, 10, 0),
+            ("/v1/audio/speech", "gpt-4o-mini-tts", 500, 60 * 30, 20, 100),
         ):
             Request.objects.create(
                 token=cls.solo_key,
@@ -85,6 +85,7 @@ class RequestLogExtrasTest(RoleWorld):
                 model=model,
                 status_code=status,
                 output_tokens=output,
+                queue_time_ms=queue_ms,
                 timestamp=now - timedelta(minutes=minutes_ago),
                 user_agent="curl/8.7",
             )
@@ -153,6 +154,15 @@ class RequestLogExtrasTest(RoleWorld):
         self.assertEqual(self.paths(sort="token__user__email"), newest_first)
         self.assertEqual(self.page(sort="nope").context["sort"], "-time")
         self.assertContains(self.page(sort="model"), 'aria-sort="ascending"')
+
+    def test_shows_and_sorts_by_queue_time(self):
+        self.assertEqual(
+            self.paths(sort="-queue"),
+            ["/v1/chat/completions", "/v1/chat/completions", "/v1/audio/speech", "/v1/embeddings"],
+        )
+        page = self.page(sort="-queue")
+        self.assertEqual(page.context["requests"][0].queue_time_ms, 30000)
+        self.assertContains(page, '<td class="whitespace-nowrap text-right">30.0 s</td>', html=True)
 
     def test_offers_the_router_models_to_filter_by(self):
         Request.objects.create(token=self.solo_key, path="/v1/old", model="retired-model")

@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import os
 from datetime import timedelta
@@ -59,42 +58,37 @@ def delete_expired_files_and_batches(self: object) -> None:
     """
     Deletes expired FileObject and Batch records.
 
-    For files with a remote_id, attempts to delete the file from the upstream
-    provider before deleting the local database record. If upstream deletion
-    fails (e.g., file already deleted, network error), the local record is
-    still deleted to prevent infinite retry loops.
+    Attempts to delete all expired files from the upstream provider in a single
+    event loop before deleting their local database records. Files already absent
+    upstream (404) count as deleted; files whose upstream deletion fails are kept
+    locally so subsequent cleanup runs can retry.
     """
-    from gateway.config import get_files_api_client
     from management.models import Batch, FileObject
+    from management.upstream_delete import delete_objects_upstream, format_failed_upstream_ids
 
     now_ts = int(timezone.now().timestamp())
-    try:
-        client = get_files_api_client()
-        files_api_configured = True
-    except ValueError:
-        client = None
-        files_api_configured = False
-        logger.warning("Files API not configured - will skip upstream deletion")
 
     # Expired files
-    files_qs = FileObject.objects.filter(expires_at__isnull=False, expires_at__lt=now_ts)
-    files_list = list(files_qs)
-    files_count = len(files_list)
-    upstream_deleted = 0
+    files_list = list(FileObject.objects.filter(expires_at__isnull=False, expires_at__lt=now_ts))
+    result = delete_objects_upstream(files_list)
+    if not result.files_api_configured:
+        logger.warning("Files API not configured - will skip upstream deletion")
 
-    for file_obj in files_list:
-        try:
-            # Attempt upstream deletion first
-            if files_api_configured and client:
-                success = asyncio.run(file_obj.adelete_upstream(client, raise_on_error=False))
-                if success:
-                    upstream_deleted += 1
-            # Always delete local record
-            file_obj.delete()
-        except Exception as e:
-            logger.warning("Failed to delete expired file %s: %s", file_obj.id, e)
+    deleted_files = 0
+    if result.deletable_ids:
+        _, deleted_by_model = FileObject.objects.filter(pk__in=result.deletable_ids).delete()
+        deleted_files = deleted_by_model.get(FileObject._meta.label, 0)
 
-    logger.info("Deleted %s expired files (%s from upstream).", files_count, upstream_deleted)
+    if result.failed_ids:
+        logger.warning(
+            "Kept %s expired file(s) locally after upstream deletion failed: %s",
+            len(result.failed_ids),
+            format_failed_upstream_ids(result.failed_ids),
+        )
+
+    logger.info(
+        "Deleted %s expired files (%s from upstream).", deleted_files, result.upstream_deleted
+    )
 
     # Expired batches - just delete local records
     # (batch resources are managed by the upstream provider)

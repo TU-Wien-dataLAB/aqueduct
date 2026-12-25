@@ -51,8 +51,6 @@ class FileDeleteView(BaseAqueductView, View):
             return redirect("files")
         try:
             async_to_sync(file.adelete_upstream)(get_files_api_client())
-        except openai.NotFoundError:
-            pass  # Already gone upstream: drop the local record too.
         except (ValueError, openai.OpenAIError):
             log.exception("Could not delete file %s upstream", file.id)
             messages.error(request, f"Could not delete {file.filename}. Try again later.")

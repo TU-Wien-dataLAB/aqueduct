@@ -4,7 +4,7 @@ from typing import Optional
 
 import openai.types.vector_stores
 from django.db import models
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, NotFoundError
 
 from management.models.file_object import FileObject
 from management.models.vector_store import VectorStore
@@ -87,7 +87,7 @@ class VectorStoreFile(models.Model):
             raise_on_error: If True, raises on failure; if False, logs and returns False.
 
         Returns:
-            True on success.
+            True on success (including when already absent upstream, HTTP 404).
             False on failure (only if raise_on_error=False).
         """
         if not self.vector_store_id:
@@ -105,6 +105,12 @@ class VectorStoreFile(models.Model):
             await client.vector_stores.files.delete(
                 vector_store_id=self.vector_store_id, file_id=self.id
             )
+        except NotFoundError:
+            log.info(
+                "Vector store file %s already absent upstream; treating delete as succeeded",
+                self.id,
+            )
+            return True
         except Exception as e:
             if raise_on_error:
                 raise

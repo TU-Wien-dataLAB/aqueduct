@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar
@@ -8,18 +9,21 @@ from typing import Any, ClassVar
 from asgiref.sync import async_to_sync
 from django import forms
 from django.contrib import admin, messages
+from django.contrib.admin import actions as admin_actions
+from django.contrib.admin.templatetags.admin_urls import add_preserved_filters
+from django.contrib.admin.utils import model_ngettext
 from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.models import Group, User
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db.models import Case, Q, QuerySet, When
-from django.http import HttpResponse
+from django.http import HttpResponse, HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.urls.resolvers import URLPattern
 from django.utils.html import format_html
+from django.utils.translation import gettext
 
-from gateway.config import get_files_api_client
 from gateway.rate_limiting import get_per_token_usage
 from management.models import (
     AccessRule,
@@ -46,6 +50,12 @@ from management.models import (
 from management.models.resource import SUBJECT_FIELDS, SUBJECT_LABEL_RELATIONS
 from management.resource_access import resource_access
 from management.snippets import ConfigSnippet, compile_snippet, get_config_snippet
+from management.upstream_delete import (
+    UPSTREAM_DELETE_CONCURRENCY,
+    delete_objects_upstream,
+    delete_vector_stores_upstream,
+    format_failed_upstream_ids,
+)
 
 log = logging.getLogger("aqueduct")
 
@@ -914,10 +924,151 @@ class MCPServerResourceAdmin(ResourceAdmin):
     kind = ResourceKind.MCP_SERVER
 
 
+_UPSTREAM_DELETE_CONCURRENCY = UPSTREAM_DELETE_CONCURRENCY
+
+
+@dataclass
+class _SingleDeleteState:
+    """Tracks deferred LogEntry/success handling across ModelAdmin.delete_view."""
+
+    logged_objs: list[Any] | None = None
+    deleted: bool = False
+
+
+_single_delete_state: ContextVar[_SingleDeleteState | None] = ContextVar(
+    "_single_delete_state", default=None
+)
+
+
+def _warn_upstream_delete_failures(
+    request: Any, failed_ids: list[str], resource_label: str
+) -> None:
+    if failed_ids:
+        messages.warning(
+            request,
+            f"Failed to delete {len(failed_ids)} {resource_label} from upstream "
+            f"(kept local record(s) for retry): {format_failed_upstream_ids(failed_ids)}",
+        )
+
+
+def _delete_selected_upstream(
+    modeladmin: "_UpstreamDeleteAdminMixin", request: Any, queryset: QuerySet
+) -> HttpResponse | None:
+    """Bulk-delete action that retains local rows and skips false success/logs on failure."""
+    _, _, perms_needed, protected = modeladmin.get_deleted_objects(queryset, request)
+    if not request.POST.get("post") or protected:
+        return admin_actions.delete_selected(modeladmin, request, queryset)
+    if perms_needed:
+        raise PermissionDenied
+
+    deleted_count = modeladmin._delete_queryset_upstream(request, queryset, log_deletions=True)
+    if deleted_count:
+        modeladmin.message_user(
+            request,
+            gettext("Successfully deleted %(count)d %(items)s.")
+            % {"count": deleted_count, "items": model_ngettext(modeladmin.opts, deleted_count)},
+            messages.SUCCESS,
+        )
+    return None
+
+
+class _UpstreamDeleteAdminMixin(admin.ModelAdmin):
+    """Deletes objects upstream first and keeps local records when upstream deletion fails."""
+
+    upstream_resource_label: ClassVar[str] = "object(s)"
+
+    def get_actions(self, request: Any) -> dict[str, Any]:
+        actions = super().get_actions(request)
+        if "delete_selected" in actions:
+            _, name, description = actions["delete_selected"]
+            actions["delete_selected"] = (_delete_selected_upstream, name, description)
+        return actions
+
+    def delete_view(
+        self, request: Any, object_id: str, extra_context: dict[str, Any] | None = None
+    ) -> HttpResponse:
+        token = _single_delete_state.set(_SingleDeleteState())
+        try:
+            return super().delete_view(request, object_id, extra_context)
+        finally:
+            _single_delete_state.reset(token)
+
+    def log_deletions(self, request: Any, queryset: Any) -> list[Any]:
+        state = _single_delete_state.get()
+        if state is not None and state.logged_objs is None:
+            state.logged_objs = list(queryset)
+            return []
+        return super().log_deletions(request, queryset)
+
+    def _finalize_single_local_delete(self, request: Any, obj: Any) -> None:
+        state = _single_delete_state.get()
+        if state is not None:
+            if state.logged_objs:
+                super().log_deletions(request, state.logged_objs)
+            state.deleted = True
+        super().delete_model(request, obj)
+
+    def response_delete(self, request: Any, obj_display: str, obj_id: str) -> HttpResponse:
+        state = _single_delete_state.get()
+        if state is not None and not state.deleted:
+            if self.has_change_permission(request, None):
+                post_url = reverse(
+                    f"admin:{self.opts.app_label}_{self.opts.model_name}_changelist",
+                    current_app=self.admin_site.name,
+                )
+                post_url = add_preserved_filters(
+                    {"preserved_filters": self.get_preserved_filters(request), "opts": self.opts},
+                    post_url,
+                )
+            else:
+                post_url = reverse("admin:index", current_app=self.admin_site.name)
+            return HttpResponseRedirect(post_url)
+        return super().response_delete(request, obj_display, obj_id)
+
+    def _delete_model_upstream(self, request: Any, obj: Any) -> bool:
+        result = delete_objects_upstream([obj], concurrency=_UPSTREAM_DELETE_CONCURRENCY)
+        _warn_upstream_delete_failures(request, result.failed_ids, self.upstream_resource_label)
+        if not result.deletable_ids:
+            return False
+        self._finalize_single_local_delete(request, obj)
+        return True
+
+    def _finalize_queryset_local_delete(
+        self, request: Any, queryset: QuerySet, *, log_deletions: bool
+    ) -> int:
+        deleted_objs = list(queryset)
+        if not deleted_objs:
+            return 0
+        if log_deletions:
+            super().log_deletions(request, deleted_objs)
+        super().delete_queryset(request, queryset)
+        return len(deleted_objs)
+
+    def _delete_queryset_upstream(
+        self, request: Any, queryset: QuerySet, *, log_deletions: bool = False
+    ) -> int:
+        result = delete_objects_upstream(list(queryset), concurrency=_UPSTREAM_DELETE_CONCURRENCY)
+        _warn_upstream_delete_failures(request, result.failed_ids, self.upstream_resource_label)
+        if not result.deletable_ids:
+            return 0
+        return self._finalize_queryset_local_delete(
+            request, queryset.filter(pk__in=result.deletable_ids), log_deletions=log_deletions
+        )
+
+    def delete_model(self, request: Any, obj: Any) -> None:
+        """Delete from upstream API before deleting local record."""
+        self._delete_model_upstream(request, obj)
+
+    def delete_queryset(self, request: Any, queryset: QuerySet) -> None:
+        """Delete from upstream API before deleting local records."""
+        self._delete_queryset_upstream(request, queryset)
+
+
 @admin.register(FileObject)
-class FileObjectAdmin(admin.ModelAdmin):
+class FileObjectAdmin(_UpstreamDeleteAdminMixin):
     """Admin panel registration for FileObject model."""
 
+    upstream_resource_label: ClassVar[str] = "file(s)"
     list_display: ClassVar[tuple] = (
         "id",
         "filename",
@@ -974,109 +1125,11 @@ class BatchAdmin(admin.ModelAdmin):
     created_at_formatted.admin_order_field = "created_at"
 
 
-_UPSTREAM_DELETE_CONCURRENCY = 10
-
-
-def _format_failed_upstream_ids(ids: list[str], max_display: int = 5) -> str:
-    shown = ", ".join(ids[:max_display])
-    if len(ids) > max_display:
-        return f"{shown} and {len(ids) - max_display} more"
-    return shown
-
-
-def _warn_upstream_delete_failures(
-    request: Any, failed_files: list[str], failed_stores: list[str] | None = None
-) -> None:
-    if failed_files:
-        messages.warning(
-            request,
-            f"Failed to delete {len(failed_files)} vector store file(s) from upstream: "
-            f"{_format_failed_upstream_ids(failed_files)}",
-        )
-    if failed_stores:
-        messages.warning(
-            request,
-            f"Failed to delete {len(failed_stores)} vector store(s) from upstream: "
-            f"{_format_failed_upstream_ids(failed_stores)}",
-        )
-
-
-async def _adelete_one_upstream(
-    obj: VectorStore | VectorStoreFile, client: Any, limit: asyncio.Semaphore
-) -> bool:
-    async with limit:
-        return await obj.adelete_upstream(client, raise_on_error=False)
-
-
-def _delete_vector_store_files_upstream(vs_files: list[VectorStoreFile]) -> list[str]:
-    """Delete vector store files upstream in one event loop; return IDs that failed."""
-    if not vs_files:
-        return []
-    try:
-        client = get_files_api_client()
-    except ValueError:
-        return []
-
-    async def _run() -> list[str]:
-        limit = asyncio.Semaphore(_UPSTREAM_DELETE_CONCURRENCY)
-        async with client:
-            results = await asyncio.gather(
-                *(_adelete_one_upstream(vs_file, client, limit) for vs_file in vs_files)
-            )
-            return [vs_file.id for vs_file, ok in zip(vs_files, results, strict=True) if not ok]
-
-    return async_to_sync(_run)()
-
-
-def _delete_vector_stores_upstream(
-    stores_with_files: list[tuple[VectorStore, list[VectorStoreFile]]],
-) -> tuple[list[str], list[str]]:
-    """Delete vector stores and their files upstream in one event loop.
-
-    Each store's files are deleted before the store itself. Returns
-    ``(failed_file_ids, failed_store_ids)``.
-    """
-    if not stores_with_files:
-        return [], []
-    try:
-        client = get_files_api_client()
-    except ValueError:
-        return [], []
-
-    async def _run() -> tuple[list[str], list[str]]:
-        limit = asyncio.Semaphore(_UPSTREAM_DELETE_CONCURRENCY)
-        async with client:
-
-            async def _delete_store(
-                store: VectorStore, files: list[VectorStoreFile]
-            ) -> tuple[list[str], str | None]:
-                file_results = await asyncio.gather(
-                    *(_adelete_one_upstream(vs_file, client, limit) for vs_file in files)
-                )
-                failed_files = [
-                    vs_file.id for vs_file, ok in zip(files, file_results, strict=True) if not ok
-                ]
-                store_ok = await _adelete_one_upstream(store, client, limit)
-                return failed_files, None if store_ok else store.id
-
-            outcomes = await asyncio.gather(
-                *(_delete_store(store, files) for store, files in stores_with_files)
-            )
-            failed_files: list[str] = []
-            failed_stores: list[str] = []
-            for store_failed_files, failed_store_id in outcomes:
-                failed_files.extend(store_failed_files)
-                if failed_store_id is not None:
-                    failed_stores.append(failed_store_id)
-            return failed_files, failed_stores
-
-    return async_to_sync(_run)()
-
-
 @admin.register(VectorStore)
-class VectorStoreAdmin(admin.ModelAdmin):
+class VectorStoreAdmin(_UpstreamDeleteAdminMixin):
     """Admin panel registration for VectorStore model."""
 
+    upstream_resource_label: ClassVar[str] = "vector store(s)"
     list_display: ClassVar[tuple] = (
         "id",
         "name",
@@ -1127,30 +1180,48 @@ class VectorStoreAdmin(admin.ModelAdmin):
 
     token_link.short_description = "API Key"
 
-    def delete_model(self, request, obj):
-        """Delete from upstream API before deleting local record."""
-        failed_files, failed_stores = _delete_vector_stores_upstream([(obj, list(obj.files.all()))])
-        _warn_upstream_delete_failures(request, failed_files, failed_stores)
+    def _delete_model_upstream(self, request: Any, obj: Any) -> bool:
+        result = delete_vector_stores_upstream(
+            [(obj, list(obj.files.all()))], concurrency=_UPSTREAM_DELETE_CONCURRENCY
+        )
+        _warn_upstream_delete_failures(request, result.failed_file_ids, "vector store file(s)")
+        _warn_upstream_delete_failures(
+            request, result.failed_store_ids, self.upstream_resource_label
+        )
+        if result.succeeded_file_ids_on_kept_stores:
+            VectorStoreFile.objects.filter(pk__in=result.succeeded_file_ids_on_kept_stores).delete()
+        if not result.deletable_store_ids:
+            return False
+        self._finalize_single_local_delete(request, obj)
+        return True
 
-        # Now delete the local record (this will cascade to files)
-        super().delete_model(request, obj)
-
-    def delete_queryset(self, request, queryset):
-        """Delete from upstream API before deleting local records."""
+    def _delete_queryset_upstream(
+        self, request: Any, queryset: QuerySet, *, log_deletions: bool = False
+    ) -> int:
         stores_with_files = [
             (obj, list(obj.files.all())) for obj in queryset.prefetch_related("files")
         ]
-        failed_files, failed_stores = _delete_vector_stores_upstream(stores_with_files)
-        _warn_upstream_delete_failures(request, failed_files, failed_stores)
-
-        # Now delete local records
-        super().delete_queryset(request, queryset)
+        result = delete_vector_stores_upstream(
+            stores_with_files, concurrency=_UPSTREAM_DELETE_CONCURRENCY
+        )
+        _warn_upstream_delete_failures(request, result.failed_file_ids, "vector store file(s)")
+        _warn_upstream_delete_failures(
+            request, result.failed_store_ids, self.upstream_resource_label
+        )
+        if result.succeeded_file_ids_on_kept_stores:
+            VectorStoreFile.objects.filter(pk__in=result.succeeded_file_ids_on_kept_stores).delete()
+        if not result.deletable_store_ids:
+            return 0
+        return self._finalize_queryset_local_delete(
+            request, queryset.filter(pk__in=result.deletable_store_ids), log_deletions=log_deletions
+        )
 
 
 @admin.register(VectorStoreFile)
-class VectorStoreFileAdmin(admin.ModelAdmin):
+class VectorStoreFileAdmin(_UpstreamDeleteAdminMixin):
     """Admin panel registration for VectorStoreFile model."""
 
+    upstream_resource_label: ClassVar[str] = "vector store file(s)"
     list_display = (
         "id",
         "vector_store_link",
@@ -1190,22 +1261,6 @@ class VectorStoreFileAdmin(admin.ModelAdmin):
         return format_html('<a href="{}">{}</a>', link, obj.file_obj.filename)
 
     file_obj_link.short_description = "File"
-
-    def delete_model(self, request, obj):
-        """Delete from upstream API before deleting local record."""
-        failed_files = _delete_vector_store_files_upstream([obj])
-        _warn_upstream_delete_failures(request, failed_files)
-
-        # Now delete the local record
-        super().delete_model(request, obj)
-
-    def delete_queryset(self, request, queryset):
-        """Delete from upstream API before deleting local records."""
-        failed_files = _delete_vector_store_files_upstream(list(queryset))
-        _warn_upstream_delete_failures(request, failed_files)
-
-        # Now delete local records
-        super().delete_queryset(request, queryset)
 
 
 @admin.register(VectorStoreFileBatch)

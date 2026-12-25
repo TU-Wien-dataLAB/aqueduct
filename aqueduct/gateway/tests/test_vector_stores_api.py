@@ -329,6 +329,21 @@ class TestVectorStores(TestVectorStoresBase):
         self.assertEqual(resp.status_code, HTTPStatus.BAD_REQUEST)
         self.assertIn("Delete failed upstream", resp.json()["error"]["message"])
 
+    def test_delete_vector_store_upstream_404_removes_local_record(self):
+        """DELETE /v1/vector_stores/{id} treats upstream 404 as deleted and cleans up locally."""
+        not_found = MockConfig(
+            status_code=404, response_data={"error": {"message": "No such vector store"}}
+        )
+        vs_url = reverse("gateway:vector_store", kwargs={"vector_store_id": self.vs_id})
+        with self.mock_server.patch_external_api(vs_url, not_found):
+            resp = self.client.delete(vs_url, headers=self.headers)
+
+        self.assertEqual(resp.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            resp.json(), {"id": self.vs_id, "object": "vector_store.deleted", "deleted": True}
+        )
+        self.assertFalse(VectorStoreModel.objects.filter(id=self.vs_id).exists())
+
     def test_vector_store_search(self):
         """Test searching a vector store with file_id mapping."""
         file_obj = self._create_file_object("file-mock-123")
@@ -583,6 +598,33 @@ class TestVectorStoreFiles(TestVectorStoresBase):
             resp = self.client.delete(file_url, headers=self.headers)
         self.assertEqual(resp.status_code, HTTPStatus.BAD_REQUEST)
         self.assertIn("Invalid vector store file", resp.json()["error"]["message"])
+
+    def test_delete_vector_store_file_upstream_404_removes_local_record(self):
+        """DELETE /v1/vector_stores/{vs}/files/{id} treats upstream 404 as deleted locally."""
+        file_obj = self._create_file_object()
+        resp = self.client.post(
+            self.vs_files_url,
+            data=json.dumps({"file_id": file_obj.id}),
+            headers=self.headers,
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        vsf_id = resp.json()["id"]
+
+        file_url = reverse(
+            "gateway:vector_store_file", kwargs={"vector_store_id": self.vs_id, "file_id": vsf_id}
+        )
+        not_found = MockConfig(
+            status_code=404, response_data={"error": {"message": "No such vector store file"}}
+        )
+        with self.mock_server.patch_external_api(file_url, not_found):
+            resp = self.client.delete(file_url, headers=self.headers)
+
+        self.assertEqual(resp.status_code, HTTPStatus.OK)
+        self.assertEqual(
+            resp.json(), {"id": vsf_id, "object": "vector_store.file.deleted", "deleted": True}
+        )
+        self.assertFalse(VectorStoreFileModel.objects.filter(id=vsf_id).exists())
 
     def test_vector_store_file_update_attributes(self):
         """Test updating file attributes."""

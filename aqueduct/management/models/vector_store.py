@@ -4,7 +4,7 @@ import logging
 import openai.types
 from django.db import models
 from django.utils import timezone
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, NotFoundError
 
 from management.models.token import Token
 
@@ -78,7 +78,7 @@ class VectorStore(models.Model):
             raise_on_error: If True, raises on failure; if False, logs and returns False.
 
         Returns:
-            True on success.
+            True on success (including when already absent upstream, HTTP 404).
             False on failure (only if raise_on_error=False).
         """
         from gateway.config import get_files_api_client
@@ -88,6 +88,11 @@ class VectorStore(models.Model):
 
         try:
             await client.vector_stores.delete(self.id)
+        except NotFoundError:
+            log.info(
+                "Vector store %s already absent upstream; treating delete as succeeded", self.id
+            )
+            return True
         except Exception as e:
             if raise_on_error:
                 raise

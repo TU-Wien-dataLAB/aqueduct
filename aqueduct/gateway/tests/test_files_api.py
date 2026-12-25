@@ -1,6 +1,9 @@
 import json
 from datetime import timedelta
+from http import HTTPStatus
+from unittest.mock import patch
 
+import openai
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -297,6 +300,127 @@ class TestFilesAPI(GatewayFilesTestCase):
         FileObjectModel.objects.filter(id=file_id).update(expires_at=past_ts)
         delete_expired_files_and_batches()
         # record removed
+        self.assertFalse(FileObjectModel.objects.filter(id=file_id).exists())
+
+    def test_cleanup_task_deletes_multiple_expired_files_upstream(self):
+        """Deleting multiple expired files must succeed for every file in one event loop."""
+        now_ts = int(timezone.now().timestamp())
+        past_ts = now_ts - 3600
+        future_ts = now_ts + 3600
+
+        expired_ids = [f"file-exp-{i}" for i in range(4)]
+        for fid in expired_ids:
+            FileObjectModel.objects.create(
+                id=fid,
+                bytes=64,
+                created_at=past_ts - 60,
+                expires_at=past_ts,
+                filename=f"{fid}.jsonl",
+                purpose="batch",
+                token=self.token,
+                upstream_url=settings.AQUEDUCT_FILES_API_URL or "",
+            )
+        active = FileObjectModel.objects.create(
+            id="file-active-keep",
+            bytes=64,
+            created_at=now_ts,
+            expires_at=future_ts,
+            filename="active.jsonl",
+            purpose="batch",
+            token=self.token,
+            upstream_url=settings.AQUEDUCT_FILES_API_URL or "",
+        )
+
+        deletes: list[tuple[str, int]] = []
+        original_send = openai.DefaultAsyncHttpxClient.send
+
+        async def recording_send(client_self, request, *args, **kwargs):
+            response = await original_send(client_self, request, *args, **kwargs)
+            if request.method == "DELETE":
+                deletes.append((request.url.path, response.status_code))
+            return response
+
+        with patch.object(
+            openai.DefaultAsyncHttpxClient, "send", autospec=True, side_effect=recording_send
+        ):
+            delete_expired_files_and_batches()
+
+        self.assertEqual(set(deletes), {(f"/v1/files/{fid}", HTTPStatus.OK) for fid in expired_ids})
+        self.assertEqual(list(FileObjectModel.objects.values_list("id", flat=True)), [active.id])
+
+    def test_cleanup_task_keeps_failed_files_and_removes_404_files(self):
+        """Expired cleanup removes 200/404 files locally and keeps 500 failures for retry."""
+        now_ts = int(timezone.now().timestamp())
+        past_ts = now_ts - 3600
+        for fid in ("file-clean-ok", "file-clean-404", "file-clean-500"):
+            FileObjectModel.objects.create(
+                id=fid,
+                bytes=64,
+                created_at=past_ts - 60,
+                expires_at=past_ts,
+                filename=f"{fid}.jsonl",
+                purpose="batch",
+                token=self.token,
+                upstream_url=settings.AQUEDUCT_FILES_API_URL or "",
+            )
+
+        with (
+            self.mock_server.patch_external_api(
+                "files/file-clean-404",
+                MockConfig(status_code=404, response_data={"error": {"message": "Not found"}}),
+            ),
+            self.mock_server.patch_external_api(
+                "files/file-clean-500",
+                MockConfig(status_code=500, response_data={"error": "upstream boom"}),
+            ),
+        ):
+            delete_expired_files_and_batches()
+
+        self.assertEqual(
+            list(FileObjectModel.objects.values_list("id", flat=True)), ["file-clean-500"]
+        )
+
+        # Next scheduled run retries the retained file and cleans it up.
+        delete_expired_files_and_batches()
+        self.assertEqual(FileObjectModel.objects.count(), 0)
+
+    @override_settings(AQUEDUCT_FILES_API_URL=None)
+    def test_cleanup_task_skips_upstream_when_files_api_unconfigured(self):
+        """Expired cleanup still removes local records when Files API is not configured."""
+        now_ts = int(timezone.now().timestamp())
+        past_ts = now_ts - 3600
+        FileObjectModel.objects.create(
+            id="file-exp-unconfigured",
+            bytes=64,
+            created_at=past_ts - 60,
+            expires_at=past_ts,
+            filename="exp.jsonl",
+            purpose="batch",
+            token=self.token,
+        )
+
+        delete_expired_files_and_batches()
+        self.assertEqual(FileObjectModel.objects.count(), 0)
+
+    def test_delete_file_upstream_404_removes_local_record(self):
+        """DELETE /v1/files/{id} treats upstream 404 as already deleted and cleans up locally."""
+        content = b'{"custom_id": 1}\n'
+        f = SimpleUploadedFile("gone.jsonl", content, content_type="application/json")
+        resp = self.client.post(
+            self.url_files, {"file": f, "purpose": "batch"}, headers=self.headers
+        )
+        self.assertEqual(resp.status_code, 200)
+        file_id = resp.json()["id"]
+
+        file_url = reverse("gateway:file", kwargs={"file_id": file_id})
+        not_found = MockConfig(
+            status_code=404, response_data={"error": {"message": "No such File object"}}
+        )
+        with self.mock_server.patch_external_api(file_url, not_found):
+            resp = self.client.delete(file_url, headers=self.headers)
+
+        self.assertEqual(resp.status_code, HTTPStatus.OK)
+        self.assertEqual(resp.json(), {"id": file_id, "object": "file", "deleted": True})
         self.assertFalse(FileObjectModel.objects.filter(id=file_id).exists())
 
     def test_batch_duplicate_custom_ids(self):

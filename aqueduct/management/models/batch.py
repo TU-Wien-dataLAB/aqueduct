@@ -186,7 +186,8 @@ class Batch(models.Model):
         self, client: AsyncOpenAI | None = None, raise_on_error: bool = True
     ) -> openai.types.Batch | None:
         """
-        Fetch current state from upstream and update local DB fields.
+        Fetch current state from upstream, update local DB fields and link the output and
+        error files, creating their local records (owned by the batch's token) if needed.
 
         Args:
             client: Optional AsyncOpenAI client instance to reuse.
@@ -218,8 +219,26 @@ class Batch(models.Model):
             self.expired_at = remote.expired_at
             self.in_progress_at = remote.in_progress_at
             self.finalizing_at = remote.finalizing_at
+            for field, file_id in (
+                ("output_file", remote.output_file_id),
+                ("error_file", remote.error_file_id),
+            ):
+                if file_id and getattr(self, f"{field}_id") != file_id:
+                    file_obj = await FileObject.aget_or_create_from_upstream(
+                        file_id, await self._aowner_token_id(), client
+                    )
+                    if file_obj:
+                        setattr(self, field, file_obj)
             await self.asave()
             return remote
+
+    async def _aowner_token_id(self) -> int:
+        """The token that owns this batch, or, for batches without one, its input file."""
+        if self.token_id is not None:
+            return self.token_id
+        return await FileObject.objects.values_list("token_id", flat=True).aget(
+            id=self.input_file_id
+        )
 
     async def acancel_upstream(self, client: AsyncOpenAI | None = None) -> openai.types.Batch:
         """

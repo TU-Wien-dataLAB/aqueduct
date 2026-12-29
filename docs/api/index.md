@@ -105,8 +105,12 @@ Here are some common errors and how to resolve them:
   - **Solution:** Double-check the endpoint URL and model name. Use the `/models` endpoint to list available models.
 
 - **429 Too Many Requests**
-  - **Cause:** Rate limit exceeded.
-  - **Solution:** Wait before making more requests, or contact your administrator to increase your rate limit.
+  - **Cause:** A rate limit was reached. The error's `code` says whose limit it is:
+    - `key_rate_limit_exceeded`: your API key's own requests or tokens per minute, hour or day.
+    - `key_concurrency_limit_exceeded`: your API key's own limit on requests in progress at once.
+    - `model_rate_limit_exceeded`: the model's requests per minute, shared by all users.
+    - `model_concurrency_limit_exceeded`: the model's requests in progress, shared by all users.
+  - **Solution:** Wait for the time in the `Retry-After` header before retrying. Shared (`model_…`) limits count all users' traffic together, so they can apply even when your own usage is low. To raise your own (`key_…`) limits, contact your administrator.
 
 - **Other Errors**
   - Check your request payload for correct formatting.

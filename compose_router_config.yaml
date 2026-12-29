@@ -1,0 +1,18 @@
+# Router config for docker-compose: models go through OGX, the Files/Batches upstream,
+# as in production with Llama Stack. Tests and the local demo use example_router_config.yaml.
+#
+# Batch lines run in OGX, not through Aqueduct. Aqueduct rewrites their model to the
+# litellm model without its provider (openai/openai/gpt-4.1-nano -> openai/gpt-4.1-nano),
+# and OGX knows models only as <provider_id>/<model> (see ogx-config.yaml), hence the
+# doubled prefix.
+model_list:
+- model_name: gpt-4.1-nano
+  litellm_params:
+    model: openai/openai/gpt-4.1-nano
+    api_base: http://ogx:8321/v1
+    api_key: not-needed
+  model_info:
+    # Stable resource ID: access rules and approval in the admin are linked to it,
+    # so keep it unchanged when renaming the model. Required and unique.
+    id: gpt-4.1-nano
+    aliases: ["main", "coding"]

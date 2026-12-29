@@ -18,6 +18,7 @@
 """
 
 import asyncio
+import json
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -298,8 +299,10 @@ class RequestMachine(_FakeRedisMachine):
         assert held.task.done() and not held.entered.is_set()
         response = held.task.result()
         assert response.status_code == HTTPStatus.TOO_MANY_REQUESTS, response.status_code
-        expected = "sent too many concurrent requests" if token_full else "Too many concurrent"
-        assert expected in response.content.decode(), response.content
+        expected = (
+            "key_concurrency_limit_exceeded" if token_full else "model_concurrency_limit_exceeded"
+        )
+        assert json.loads(response.content)["error"]["code"] == expected, response.content
         return multiple()
 
     @rule(request=consumes(in_view), outcome=st.sampled_from(["response", "error", "cancel"]))

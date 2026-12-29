@@ -158,6 +158,64 @@ class TeamAdminTest(TestCase):
         self.assertIn(self.foreigner.profile, self.team.member_profiles.all())
 
 
+class StopHostingTest(TeamAdminTest):
+    """Taking an org off a team's additional orgs removes its members, after asking."""
+
+    def setUp(self):
+        super().setUp()
+        self.team.additional_orgs.add(self.south)
+        join(self.foreigner, self.team, is_admin=True)
+
+    test_refuses_a_member_from_another_org = None  # The foreigner is a member here.
+    test_adds_a_member_from_a_hosted_org = None
+    test_moves_a_team_once_its_members_are_removed = None
+
+    def test_asks_before_removing_the_members_of_a_dropped_org(self):
+        response = self.post(additional_orgs=[])
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "admin/management/team/unhost_confirmation.html")
+        self.assertContains(response, "foreigner@example.com (south), team admin")
+        self.assertNotContains(response, "member@example.com")
+        self.assertEqual(list(self.team.additional_orgs.all()), [self.south])
+        self.assertIn(self.foreigner.profile, self.team.member_profiles.all())
+
+    def test_confirming_drops_the_org_and_its_members(self):
+        pipeline = ServiceAccount.objects.create(name="pipeline", team=self.team)
+        make_token(self.foreigner, "pipeline", service_account=pipeline)
+        with self.assertLogs("aqueduct", "INFO") as logs:
+            response = self.post(additional_orgs=[], _confirm_unhosting="1")
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self.team.additional_orgs.exists())
+        self.assertEqual(set(self.team.member_profiles.all()), {self.member.profile})
+        team = self.team.pk
+        self.assertEqual(
+            logs.output,
+            [
+                f"INFO:aqueduct:Team {team} (NLP) no longer hosts the org of "
+                "foreigner@example.com.",
+                f"WARNING:aqueduct:foreigner@example.com left team {team} but owns its service "
+                f"account {pipeline.pk} (pipeline); transfer it.",
+            ],
+        )
+
+    def test_the_confirmed_form_carries_the_submitted_change(self):
+        fields = dict(self.post(additional_orgs=[], description="smaller").context["fields"])
+        self.assertEqual(fields["description"], "smaller")
+        self.assertNotIn("additional_orgs", fields)
+        self.assertNotIn("csrfmiddlewaretoken", fields)
+
+    def test_saves_without_asking_when_no_member_is_affected(self):
+        TeamMembership.objects.filter(team=self.team, user_profile=self.foreigner.profile).delete()
+        response = self.post(additional_orgs=[])
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self.team.additional_orgs.exists())
+
+    def test_other_changes_save_without_asking(self):
+        response = self.post(description="unchanged hosts")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(self.foreigner.profile, self.team.member_profiles.all())
+
+
 class CrossOrgMembershipTest(TestCase):
     """A team may host other orgs: members come from any hosted org, not only its own."""
 
@@ -289,6 +347,16 @@ class CrossOrgTeamDetailTest(TestCase):
             {"user_profile_to_add_id": self.east_user.profile.id},
         )
         self.assertNotIn(self.east_user.profile, self.team.member_profiles.all())
+
+    def test_removing_a_member_whose_org_is_no_longer_hosted(self):
+        join(self.south_user, self.team)
+        self.team.additional_orgs.remove(self.south)
+        self.as_user(self.admin)
+        self.client.post(
+            reverse("team", args=[self.team.id]),
+            {"user_profile_to_remove_id": self.south_user.profile.id},
+        )
+        self.assertNotIn(self.south_user.profile, self.team.member_profiles.all())
 
     def as_user(self, user):
         self.client.force_login(user)

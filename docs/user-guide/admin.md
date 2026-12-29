@@ -132,6 +132,23 @@ be overwritten on next login unless the snippet keeps them in an admin group.
 relationship between users and teams, which is handled in the Aqueduct UI. For
 more information, see the [Teams page](teams.md#team-detail-view).
 
+## Teams Hosting Several Organizations
+
+A team belongs to one organization but can also take members from others. In
+**Admin → Management → Teams**, open the team and choose them under
+**Additional orgs**. Save before adding members from a newly chosen organization.
+
+- Members from an additional organization have the same access to the team as other
+  members and can be appointed team admins.
+- Org admins of an additional organization do not manage the team unless they are a
+  team admin of it.
+- Rate limits do not change: service-account tokens use the limits of the team and the
+  organization it belongs to, personal tokens those of the user and their organization.
+
+Taking an organization off the list removes its members from the team. Aqueduct lists
+them and asks for confirmation first. Service accounts they own in the team keep
+working; transfer them to a remaining member.
+
 ## OAuth Team Management
 
 OAuth team management automatically syncs user team memberships based on OAuth

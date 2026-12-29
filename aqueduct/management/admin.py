@@ -8,6 +8,7 @@ from typing import Any, ClassVar
 
 from django import forms
 from django.contrib import admin, messages
+from django.contrib.admin.utils import unquote
 from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.models import Group, User
@@ -531,6 +532,7 @@ class TeamAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
     list_filter: ClassVar[list] = ["org__name", "oauth_group_name"]
     form = TeamAdminForm
     readonly_fields: ClassVar[tuple] = ("oauth_group_name", "managed_by_oauth_display")
+    filter_horizontal: ClassVar[tuple] = ("additional_orgs",)
     actions: ClassVar[list] = [sync_oauth_team_names_action]
 
     fieldsets: ClassVar[tuple] = (
@@ -570,6 +572,57 @@ class TeamAdmin(AccessRuleInlinesMixin, admin.ModelAdmin):
         return "Yes" if obj.managed_by_oauth else "No"
 
     managed_by_oauth_display.short_description = "Managed by OAuth"
+
+    def changeform_view(
+        self, request, object_id=None, form_url="", extra_context=None
+    ) -> HttpResponse:
+        """Ask before a save that stops hosting an org the team still has members from."""
+        if request.method == "POST" and object_id and "_confirm_unhosting" not in request.POST:
+            leaving = self._members_of_dropped_orgs(request, object_id)
+            if leaving:
+                context = {
+                    **self.admin_site.each_context(request),
+                    "opts": self.opts,
+                    "title": "Are you sure?",
+                    "team": leaving[0].team,
+                    "memberships": leaving,
+                    "fields": [
+                        (name, value)
+                        for name, values in request.POST.lists()
+                        if name != "csrfmiddlewaretoken"
+                        for value in values
+                    ],
+                }
+                return TemplateResponse(
+                    request, "admin/management/team/unhost_confirmation.html", context
+                )
+        return super().changeform_view(request, object_id, form_url, extra_context)
+
+    def _members_of_dropped_orgs(self, request, object_id: str) -> list[TeamMembership]:
+        """The members whose org the submitted change form no longer hosts."""
+        team = self.get_object(request, unquote(object_id))
+        if team is None or not self.has_change_permission(request, team):
+            return []
+        form = self.get_form(request, team, change=True)(request.POST, instance=team)
+        if not form.is_valid():
+            return []
+        kept = [team.org_id, *(org.pk for org in form.cleaned_data["additional_orgs"])]
+        dropped = team.additional_orgs.exclude(pk__in=kept)
+        return list(
+            TeamMembership.objects.filter(team_id=team.pk, user_profile__org__in=dropped)
+            .select_related("team", "user_profile__user", "user_profile__org")
+            .order_by("user_profile__user__email")
+        )
+
+    def save_related(self, request, form, formsets, change) -> None:
+        super().save_related(request, form, formsets, change)
+        removed = form.instance.end_unhosted_memberships()
+        if removed:
+            messages.warning(
+                request,
+                f"Removed from the team, as their organization is no longer hosted: "
+                f"{', '.join(removed)}.",
+            )
 
     def get_readonly_fields(self, request, obj=None) -> tuple:
         readonly = list(self.readonly_fields)

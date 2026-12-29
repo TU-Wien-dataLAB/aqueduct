@@ -332,8 +332,9 @@ class TeamDetailView(BaseTeamView, DetailView):
         # --- Action: Remove User ---
         elif user_profile_id_to_remove:
             try:
+                # Any current member can be removed, also one whose org the team stopped hosting.
                 profile_to_remove = get_object_or_404(
-                    UserProfile, id=user_profile_id_to_remove, org_id__in=self.team.hosted_org_ids()
+                    team.member_profiles, id=user_profile_id_to_remove
                 )
 
                 # --- Critical Check: Prevent removal if user owns SA tokens in this team ---
@@ -349,18 +350,10 @@ class TeamDetailView(BaseTeamView, DetailView):
                     )
                     return redirect(redirect_url)  # Stop processing removal
 
-                # Verify the user is actually a member before attempting removal.
-                if team.member_profiles.filter(id=profile_to_remove.id).exists():
-                    team.member_profiles.remove(profile_to_remove)
-                    messages.success(
-                        request, f"Removed {profile_to_remove.user.email} from team {team.name}."
-                    )
-                else:
-                    # User wasn't a member anyway.
-                    messages.warning(
-                        request,
-                        f"{profile_to_remove.user.email} is not currently a member of this team.",
-                    )
+                team.member_profiles.remove(profile_to_remove)
+                messages.success(
+                    request, f"Removed {profile_to_remove.user.email} from team {team.name}."
+                )
 
             except UserProfile.DoesNotExist:
                 # Covers not found or wrong org

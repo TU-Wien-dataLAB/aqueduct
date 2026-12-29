@@ -1,0 +1,22 @@
+{% autoescape off %}class {{ class_name }}(PluginSnippet):
+{% if keys %}    # Runs on: {{ keys|join:", " }}
+{% else %}    # No endpoints selected: the plugin runs on every endpoint.
+{% endif %}    endpoints = {{ keys }}
+
+    def before_request(self, request, token, body) -> dict:
+{% if type_names %}        # Request body is validated against: {{ type_names|join:", " }}
+{% endif %}        """Return the request body to pass downstream, changed or not."""
+        return body
+{% if has_json %}
+    def after_response(self, response):
+        """Non-streaming only. Return the response, or a new ``RawJsonResponse``."""
+        return response
+{% endif %}{% if has_streaming %}
+    def after_streaming_response(self, response):
+        """Streaming only. Return the same ``response`` object you were given.
+
+        To change the stream content, append a function that takes and returns a
+        chunk to ``response.transforms``.
+        """
+        return response
+{% endif %}{% endautoescape %}

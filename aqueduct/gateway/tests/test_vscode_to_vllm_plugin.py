@@ -5,34 +5,27 @@ from django.test import override_settings
 
 from gateway.tests.utils.base import ChatCompletionsBase
 from management.models import Snippet, SnippetType
-from management.plugins import _plugin_class
+from management.plugins import _plugin_class, compile_plugin_class
 
-#: Plugin snippet that maps VS Code Copilot Chat's OpenAI ``reasoning_effort`` to the
-#: GLM/vLLM ``thinking`` flag. Paste this into Admin -> Snippets -> Plugin.
+#: Plugin snippet that passes VS Code Copilot Chat's ``reasoning_effort`` to GLM's chat
+#: template on vLLM. Paste this into Admin -> Snippets -> Plugin.
 VSCODE_TO_VLLM_PLUGIN = """\
-import logging
+class VscodeToGlm(PluginSnippet):
+    \"\"\"Send VS Code's effort level (low, high, max) to where GLM's chat template reads it.
 
-log = logging.getLogger("aqueduct.plugins.vscode")
-
-
-class VscodeToVllm(PluginSnippet):
-    \"\"\"Map VS Code Copilot Chat's `reasoning_effort` to GLM/vLLM `thinking`.
-
-    VS Code sends `reasoning_effort` (high/max/low); GLM via vLLM uses a `thinking`
-    toggle instead, so we translate it and drop the OpenAI-only key. The request is
-    logged so you can see what VS Code actually sends.
+    GLM 5.3 reads `reasoning_effort` and ignores `thinking`. Other models are left alone.
     \"\"\"
     endpoints = ["chat/completions"]
 
     def before_request(self, request, token, body):
-        body = dict(body)  # copy; don't mutate the caller's dict
-        log.info("vscode->vllm received body: %s", body)
+        if "glm" not in str(body.get("model", "")).lower():
+            return body
+        body = dict(body)
         effort = body.pop("reasoning_effort", None)
         if effort is not None:
-            body["thinking"] = {
-                "type": "enabled" if effort in ("high", "max") else "disabled"
-            }
-        log.info("vscode->vllm forwarded body: %s", body)
+            template_kwargs = dict(body.get("chat_template_kwargs") or {})
+            template_kwargs["reasoning_effort"] = effort
+            body["chat_template_kwargs"] = template_kwargs
         return body
 """
 
@@ -50,12 +43,13 @@ class VscodeToVllmPluginTest(ChatCompletionsBase):
         super().tearDown()
 
     def _seed_plugin(self) -> Snippet:
+        # The mock router has no GLM model, so match the test model instead.
         return Snippet.objects.create(
             name="vscode->vllm",
             type=SnippetType.PLUGIN,
             active=True,
             order=0,
-            code=VSCODE_TO_VLLM_PLUGIN,
+            code=VSCODE_TO_VLLM_PLUGIN.replace('"glm"', '"gpt"'),
         )
 
     def _post_vscode_style(self, extra: dict | None = None):
@@ -65,21 +59,20 @@ class VscodeToVllmPluginTest(ChatCompletionsBase):
         request = {"path": self.url, "data": json.dumps(payload), "headers": self.headers}
         return self.client.post(**request, content_type="application/json")
 
-    def test_reasoning_effort_mapped_to_thinking(self):
+    def test_effort_moves_to_chat_template_kwargs(self):
         self._seed_plugin()
-        resp = self._post_vscode_style({"reasoning_effort": "high"})
-        self.assertEqual(resp.status_code, 200)
-        forwarded = self.mock_server.get_last_request("chat/completions")
-        self.assertIsNotNone(forwarded, "The transformed request should reach the upstream.")
-        self.assertNotIn("reasoning_effort", forwarded)
-        self.assertEqual(forwarded.get("thinking"), {"type": "enabled"})
+        for effort in ("low", "high", "max"):
+            with self.subTest(effort=effort):
+                resp = self._post_vscode_style({"reasoning_effort": effort})
+                self.assertEqual(resp.status_code, 200)
+                forwarded = self.mock_server.get_last_request("chat/completions")
+                self.assertNotIn("reasoning_effort", forwarded)
+                self.assertEqual(forwarded["chat_template_kwargs"], {"reasoning_effort": effort})
 
-    def test_low_effort_disables_thinking(self):
-        self._seed_plugin()
-        resp = self._post_vscode_style({"reasoning_effort": "low"})
-        self.assertEqual(resp.status_code, 200)
-        forwarded = self.mock_server.get_last_request("chat/completions")
-        self.assertEqual(forwarded.get("thinking"), {"type": "disabled"})
+    def test_other_models_are_left_alone(self):
+        plugin = compile_plugin_class(VSCODE_TO_VLLM_PLUGIN)()
+        body = {"model": "qwen", "reasoning_effort": "high"}
+        self.assertEqual(plugin.before_request(None, None, dict(body)), body)
 
     def test_no_effort_leaves_body_untouched(self):
         self._seed_plugin()
@@ -88,4 +81,4 @@ class VscodeToVllmPluginTest(ChatCompletionsBase):
         forwarded = self.mock_server.get_last_request("chat/completions")
         self.assertIsNotNone(forwarded)
         self.assertNotIn("reasoning_effort", forwarded)
-        self.assertNotIn("thinking", forwarded)
+        self.assertNotIn("chat_template_kwargs", forwarded)

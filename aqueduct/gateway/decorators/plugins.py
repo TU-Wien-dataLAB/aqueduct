@@ -2,9 +2,10 @@ import types
 import typing
 from dataclasses import dataclass
 from functools import wraps
-from typing import Any, Literal, cast, overload
+from typing import Any, Literal, cast
 
 from django.core.handlers.asgi import ASGIRequest
+from django.template.loader import render_to_string
 
 from gateway.decorators.types import AsyncView, Decorator, ViewResult
 from gateway.response_type import RawStreamingResponse
@@ -60,7 +61,7 @@ _ENDPOINT_REGISTRY: dict[str, PluginEndpoint] = {}
 
 
 def register_plugin_endpoint(
-    endpoint_key: str, pydantic_type: Any = None, response_kind: ResponseKind = "json"
+    endpoint_key: str, pydantic_type: Any, response_kind: ResponseKind
 ) -> None:
     """Register a plugin-capable endpoint in the admin registry."""
     _ENDPOINT_REGISTRY[endpoint_key] = PluginEndpoint(
@@ -86,84 +87,22 @@ def generate_plugin_stub(endpoints: list[dict[str, Any]], class_name: str = "MyP
 
     ``endpoints`` is a list of dicts with ``key``, ``type_name`` and
     ``response_kind`` (the shape produced by ``get_plugin_endpoint_registry()``).
+    An empty list gives the default plugin code: every endpoint, every hook.
     """
-    keys = sorted({e["key"] for e in endpoints})
-    type_names = sorted({e["type_name"] for e in endpoints if e.get("type_name")})
-    has_json = any(e.get("response_kind") in ("json", "json_or_streaming") for e in endpoints)
-    has_streaming = any(
-        e.get("response_kind") in ("streaming", "json_or_streaming") for e in endpoints
-    )
-
-    lines = [f"class {class_name}(PluginSnippet):"]
-    if keys:
-        lines.append(f"    # Runs on: {', '.join(keys)}")
-        lines.append(f"    endpoints = [{', '.join(repr(k) for k in keys)}]")
-    else:
-        lines.append("    # No endpoints selected: the plugin runs on every endpoint.")
-        lines.append("    endpoints = []")
-    lines.append("")
-    lines.append("    def before_request(self, request, token, body) -> dict | None:")
-    if type_names:
-        lines.append(f"        # Request body is validated against: {', '.join(type_names)}")
-    lines.append(
-        '        """Optionally transform/replace the request body.\n'
-        "\n"
-        "        Return the (possibly mutated) body to pass downstream, or ``None``\n"
-        "        to leave the body unchanged.\n"
-        '        """'
-    )
-    lines.append("        return body")
-    lines.append("")
-    if has_json:
-        lines.append("    def after_response(self, response) -> None:")
-        lines.append(
-            '        """Non-streaming only. Return a replacement response, or ``None`` '
-            'to keep unchanged."""'
-        )
-        lines.append("        return None")
-        lines.append("")
-    if has_streaming:
-        lines.append("    def after_streaming_response(self, response) -> None:")
-        lines.append('        """Streaming wrapper only (headers/status, not content)."""')
-        lines.append("        return None")
-    return "\n".join(lines).rstrip() + "\n"
+    kinds = {e.get("response_kind") for e in endpoints} or {"json_or_streaming"}
+    context = {
+        "class_name": class_name,
+        "keys": sorted({e["key"] for e in endpoints}),
+        "type_names": sorted({e["type_name"] for e in endpoints if e.get("type_name")}),
+        "has_json": bool(kinds & {"json", "json_or_streaming"}),
+        "has_streaming": bool(kinds & {"streaming", "json_or_streaming"}),
+    }
+    return render_to_string("gateway/plugin_stub.py.txt", context).rstrip() + "\n"
 
 
-@overload
-def run_plugins(
-    view_func: AsyncView,
-    *,
-    endpoint_key: str | None = None,
-    pydantic_type: Any = None,
-    response_kind: ResponseKind = "json",
-) -> AsyncView: ...
-
-
-@overload
-def run_plugins(
-    view_func: None = None,
-    *,
-    endpoint_key: str | None = None,
-    pydantic_type: Any = None,
-    response_kind: ResponseKind = "json",
-) -> Decorator: ...
-
-
-def run_plugins(
-    view_func: AsyncView | None = None,
-    *,
-    endpoint_key: str | None = None,
-    pydantic_type: Any = None,
-    response_kind: ResponseKind = "json",
-) -> AsyncView | Decorator:
-    """Wrap a view to run plugins and register it as plugin-capable.
-
-    Use as ``@run_plugins(endpoint_key=..., pydantic_type=..., response_kind=...)``
-    to register the endpoint in the admin registry, or as a bare ``@run_plugins``
-    decorator for backwards compatibility.
-    """
-    if endpoint_key is not None:
-        register_plugin_endpoint(endpoint_key, pydantic_type, response_kind)
+def run_plugins(*, endpoint_key: str, pydantic_type: Any, response_kind: ResponseKind) -> Decorator:
+    """Wrap a view to run plugins and register it as plugin-capable in the admin registry."""
+    register_plugin_endpoint(endpoint_key, pydantic_type, response_kind)
 
     def decorator(fn: AsyncView) -> AsyncView:
         @wraps(fn)
@@ -188,6 +127,4 @@ def run_plugins(
 
         return wrapper
 
-    if view_func is not None:
-        return decorator(view_func)
     return decorator

@@ -22,6 +22,7 @@ from django.urls.resolvers import URLPattern
 from django.utils.html import format_html
 
 from gateway.config import get_files_api_client
+from gateway.decorators.plugins import generate_plugin_stub
 from gateway.plugin_examples import build_api_examples
 from gateway.rate_limiting import get_per_token_usage
 from gateway.response_type import RawJsonResponse, RawStreamingResponse
@@ -48,7 +49,13 @@ from management.models import (
     VectorStoreFileBatch,
 )
 from management.models.resource import SUBJECT_FIELDS, SUBJECT_LABEL_RELATIONS
-from management.plugins import PluginSnippet, compile_plugin_class
+from management.plugins import (
+    PluginSnippet,
+    call_after_response,
+    call_after_streaming_response,
+    call_before_request,
+    compile_plugin_class,
+)
 from management.resource_access import resource_access
 from management.snippets import CONFIG_METHODS, ConfigSnippet, compile_snippet, get_config_snippet
 
@@ -1297,29 +1304,6 @@ class Test(ConfigSnippet):
 TEST_PAYLOAD_EXAMPLE = {"email": "you@example.com", "groups": ["E123-Students", "admins"]}
 
 
-PLUGIN_DEFAULT_CODE = '''\
-class MyPlugin(PluginSnippet):
-    #: Normalized endpoint paths this plugin applies to (e.g. "chat/completions").
-    #: Empty means the plugin runs on every endpoint.
-    endpoints = []
-
-    def before_request(self, request, token, body):
-        """Optionally transform/replace the request body.
-
-        Return the (possibly mutated) body to pass downstream, or ``None`` to
-        leave it unchanged.
-        """
-        return None
-
-    def after_response(self, response):
-        """Non-streaming only. Return a replacement response, or ``None`` to keep unchanged."""
-        return None
-
-    def after_streaming_response(self, response):
-        """Streaming wrapper only (headers/status, not content)."""
-        return None
-'''
-
 PLUGIN_TEST_PAYLOAD_EXAMPLE = {
     "model": "gpt-4.1-nano",
     "messages": [{"role": "user", "content": "Hello"}],
@@ -1385,7 +1369,7 @@ def _dump_value(value: Any, indent: int | None = None) -> str:
 
 
 def _streaming_response_desc(response: RawStreamingResponse) -> str:
-    """A readable description of a streaming response's status/headers."""
+    """A readable description of a streaming response's status, headers and transforms."""
     lines = [f"status: {response.status_code}"]
     headers = dict(response.headers)
     if headers:
@@ -1394,6 +1378,7 @@ def _streaming_response_desc(response: RawStreamingResponse) -> str:
             lines.append(f"  {name}: {value}")
     else:
         lines.append("headers: (none)")
+    lines.append(f"transforms: {len(response.transforms)}")
     return "\n".join(lines)
 
 
@@ -1441,7 +1426,7 @@ class SnippetAdmin(admin.ModelAdmin):
         self, request, object_id=None, form_url="", extra_context=None
     ) -> HttpResponse:
         extra_context = extra_context or {}
-        extra_context["plugin_default_code"] = PLUGIN_DEFAULT_CODE
+        extra_context["plugin_default_code"] = generate_plugin_stub([])
         extra_context["config_default_code"] = TEST_CODE_EXAMPLE
         extra_context["config_reference"] = snippet_reference(ConfigSnippet, CONFIG_METHODS)
         extra_context["plugin_reference"] = [
@@ -1558,7 +1543,7 @@ class SnippetAdmin(admin.ModelAdmin):
         streaming = False
 
         if request.method != "POST":
-            code = PLUGIN_DEFAULT_CODE
+            code = generate_plugin_stub([])
             payload = json.dumps(PLUGIN_TEST_PAYLOAD_EXAMPLE, indent=2)
 
         if request.method == "POST":
@@ -1629,40 +1614,28 @@ class SnippetAdmin(admin.ModelAdmin):
             )
             return blocks
 
-        blocks.append(_console_block("Before request", _dump_value(body, 2), "json"))
+        before = _dump_value(body, 2)
+        blocks.append(_console_block("Before request", before, "json"))
         try:
-            result = plugin.before_request(request, token, body)
+            after = _dump_value(call_before_request(plugin, request, token, body), 2)
         except Exception as e:
             blocks.append(_console_block(f"before_request raised {e!r}", "", "note"))
         else:
-            if result is not None:
-                body = result
-                blocks.append(
-                    _console_block("before_request returned a transformed body", "", "note")
-                )
-            else:
-                blocks.append(_console_block("before_request ran; body unchanged", "", "note"))
-            blocks.append(_console_block("After request", _dump_value(body, 2), "json"))
+            outcome = "ran; body unchanged" if after == before else "returned a transformed body"
+            blocks.append(_console_block(f"before_request {outcome}", "", "note"))
+            blocks.append(_console_block("After request", after, "json"))
 
         response = RawJsonResponse({"id": "chatcmpl-test", "choices": [], "usage": {}})
-        blocks.append(_console_block("Before response", _dump_value(response.data, 2), "json"))
+        before = _dump_value(response.data, 2)
+        blocks.append(_console_block("Before response", before, "json"))
         try:
-            result = plugin.after_response(response)
+            after = _dump_value(call_after_response(plugin, response).data, 2)
         except Exception as e:
             blocks.append(_console_block(f"after_response raised {e!r}", "", "note"))
         else:
-            if result is not None:
-                response = result
-                blocks.append(
-                    _console_block("after_response returned a replacement response", "", "note")
-                )
-            else:
-                blocks.append(_console_block("after_response ran; response unchanged", "", "note"))
-            blocks.append(
-                _console_block(
-                    "After response", _dump_value(getattr(response, "data", response), 2), "json"
-                )
-            )
+            outcome = "ran; response unchanged" if after == before else "changed the response"
+            blocks.append(_console_block(f"after_response {outcome}", "", "note"))
+            blocks.append(_console_block("After response", after, "json"))
 
         return blocks
 
@@ -1678,9 +1651,9 @@ class SnippetAdmin(admin.ModelAdmin):
     def _console_streaming_response() -> RawStreamingResponse:
         """A minimal streaming response stand-in for the test console.
 
-        Only headers/status are exercised (``after_streaming_response`` does not
-        touch content), so the body is a tiny fake SSE stream. The response is
-        never iterated in the console, so no ``request_log`` is needed.
+        Only headers/status and the number of ``transforms`` are shown, so the body is
+        a tiny fake SSE stream. The response is never iterated in the console, so no
+        ``request_log`` is needed.
         """
 
         async def _chunks() -> AsyncGenerator[bytes, None]:
@@ -1710,47 +1683,27 @@ class SnippetAdmin(admin.ModelAdmin):
             )
             return blocks
 
-        blocks.append(_console_block("Before request", _dump_value(body, 2), "json"))
+        before = _dump_value(body, 2)
+        blocks.append(_console_block("Before request", before, "json"))
         try:
-            result = plugin.before_request(request, token, body)
+            after = _dump_value(call_before_request(plugin, request, token, body), 2)
         except Exception as e:
             blocks.append(_console_block(f"before_request raised {e!r}", "", "note"))
         else:
-            if result is not None:
-                body = result
-                blocks.append(
-                    _console_block("before_request returned a transformed body", "", "note")
-                )
-            else:
-                blocks.append(_console_block("before_request ran; body unchanged", "", "note"))
-            blocks.append(_console_block("After request", _dump_value(body, 2), "json"))
+            outcome = "ran; body unchanged" if after == before else "returned a transformed body"
+            blocks.append(_console_block(f"before_request {outcome}", "", "note"))
+            blocks.append(_console_block("After request", after, "json"))
 
         response = SnippetAdmin._console_streaming_response()
-        blocks.append(
-            _console_block(
-                "Before response (streaming)", _streaming_response_desc(response), "stream"
-            )
-        )
+        before = _streaming_response_desc(response)
+        blocks.append(_console_block("Before response (streaming)", before, "stream"))
         try:
-            result = plugin.after_streaming_response(response)
+            after = _streaming_response_desc(call_after_streaming_response(plugin, response))
         except Exception as e:
             blocks.append(_console_block(f"after_streaming_response raised {e!r}", "", "note"))
         else:
-            if result is not None:
-                response = result
-                blocks.append(
-                    _console_block(
-                        "after_streaming_response returned a replacement response", "", "note"
-                    )
-                )
-            else:
-                blocks.append(
-                    _console_block("after_streaming_response ran; response unchanged", "", "note")
-                )
-            blocks.append(
-                _console_block(
-                    "After response (streaming)", _streaming_response_desc(response), "stream"
-                )
-            )
+            outcome = "ran; response unchanged" if after == before else "changed the response"
+            blocks.append(_console_block(f"after_streaming_response {outcome}", "", "note"))
+            blocks.append(_console_block("After response (streaming)", after, "stream"))
 
         return blocks

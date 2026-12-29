@@ -29,10 +29,12 @@ from gateway.tests.test_stream_plugin_demo import CALLED
 class StreamTapper(PluginSnippet):
     def before_request(self, request, token, body):
         CALLED.append("before_request")
+        return body
 
     def after_response(self, response):
         CALLED.append("after_response")
         print("  [plugin] after_response ->", type(response).__name__)
+        return response
 
     def after_streaming_response(self, response):
         CALLED.append("after_streaming_response")

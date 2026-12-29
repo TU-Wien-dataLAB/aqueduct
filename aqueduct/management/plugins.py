@@ -33,33 +33,37 @@ class PluginSnippet:
 
     def before_request(
         self, request: HttpRequest, token: Token, body: dict[str, Any]
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any]:
         """Run before the request is forwarded upstream.
 
         ``body`` is the validated request body (e.g. ``CompletionCreateParams`` for
-        ``chat/completions``); ``token`` is the caller's ``Token``. Return the
-        (possibly mutated) body to pass downstream, or ``None`` to leave it unchanged.
-        Default: returns ``None``.
+        ``chat/completions``); ``token`` is the caller's ``Token``. Return the body to
+        pass downstream, changed or not. Returning ``None`` is an error.
+        Default: returns ``body``.
         """
+        return body
 
-    def after_response(self, response: RawJsonResponse) -> RawJsonResponse | None:
+    def after_response(self, response: RawJsonResponse) -> RawJsonResponse:
         """Run for non-streaming responses only (``RawJsonResponse``).
 
         Requires a non-streaming request type — i.e. a JSON-only API URL.
-        Return a replacement response, or ``None`` to keep the response unchanged.
-        Default: returns ``None``.
+        Return ``response``, or a new ``RawJsonResponse`` to replace it. Returning
+        ``None`` is an error. Default: returns ``response``.
         """
+        return response
 
-    def after_streaming_response(
-        self, response: RawStreamingResponse
-    ) -> RawStreamingResponse | None:
-        """Run for streaming responses only (``RawStreamingResponse``) — headers/status,
-        not content.
+    def after_streaming_response(self, response: RawStreamingResponse) -> RawStreamingResponse:
+        """Run for streaming responses only (``RawStreamingResponse``), before the
+        first chunk is sent.
 
         Requires a streaming request type — i.e. a streaming-capable API URL
-        (e.g. ``chat/completions``). Return a replacement response, or ``None``
-        to keep the response unchanged. Default: returns ``None``.
+        (e.g. ``chat/completions``). Return the same ``response`` object: a new one
+        would skip the usage logging, so returning anything else (or ``None``) is an
+        error. Headers and status can be set on ``response``; to change the stream
+        content, append a function that takes and returns a chunk to
+        ``response.transforms``. Default: returns ``response``.
         """
+        return response
 
 
 def _record_call(plugin: PluginSnippet, start: float) -> None:
@@ -85,49 +89,80 @@ def _plugin_applies(plugin: PluginSnippet, request: Any) -> bool:
     return _endpoint(request) in endpoints
 
 
+def _hook_error(plugin: PluginSnippet, hook: str, expected: str, result: Any) -> TypeError:
+    return TypeError(
+        f"Plugin {type(plugin).__name__}.{hook} must return {expected}, got {type(result).__name__}"
+    )
+
+
+def call_before_request(plugin: PluginSnippet, request: Any, token: Any, body: Any) -> Any:
+    """Call ``before_request`` and check that it returned a body."""
+    result = plugin.before_request(request, token, body)
+    # Requests without a body (e.g. GET /vector_stores) pass ``None`` in, so it may come back.
+    if result is None and body is not None:
+        raise _hook_error(plugin, "before_request", "the request body", result)
+    return result
+
+
+def call_after_response(plugin: PluginSnippet, response: Any) -> Any:
+    """Call ``after_response`` and check that it returned a response."""
+    from gateway.response_type import RawJsonResponse  # avoids a circular import
+
+    result = plugin.after_response(response)
+    # Some views return a plain ``HttpResponse`` (e.g. text transcriptions), which the
+    # plugin may hand back untouched.
+    if result is not response and not isinstance(result, RawJsonResponse):
+        raise _hook_error(plugin, "after_response", "a RawJsonResponse", result)
+    return result
+
+
+def call_after_streaming_response(plugin: PluginSnippet, response: Any) -> Any:
+    """Call ``after_streaming_response`` and check that it returned the same object."""
+    result = plugin.after_streaming_response(response)
+    if result is not response:
+        raise _hook_error(
+            plugin,
+            "after_streaming_response",
+            "the same RawStreamingResponse object it was given",
+            result,
+        )
+    return result
+
+
 def before_hook(plugins: list[PluginSnippet], request: Any, token: Any, body: Any) -> Any:
-    for _, plugin in enumerate(plugins):
+    """Run ``before_request`` hooks in order, each getting the previous one's body."""
+    for plugin in plugins:
         if not _plugin_applies(plugin, request):
             continue
         start = time.monotonic()
-        result = plugin.before_request(request, token, body)
+        body = call_before_request(plugin, request, token, body)
         _record_call(plugin, start)
-        if result is not None:
-            body = result
     return body
 
 
 def after_hook(plugins: list[PluginSnippet], request: Any, response: Any) -> Any:
     """Run non-streaming ``after_response`` hooks in order.
 
-    Each plugin may return a replacement response, which becomes the input to
-    the next plugin; the final response is returned.
+    The response each plugin returns becomes the input to the next plugin; the
+    final response is returned.
     """
     for plugin in plugins:
         if not _plugin_applies(plugin, request):
             continue
         start = time.monotonic()
-        result = plugin.after_response(response)
+        response = call_after_response(plugin, response)
         _record_call(plugin, start)
-        if result is not None:
-            response = result
     return response
 
 
 def after_streaming_hook(plugins: list[PluginSnippet], request: Any, response: Any) -> Any:
-    """Run streaming ``after_streaming_response`` hooks in order (headers/status only).
-
-    Each plugin may return a replacement response, which becomes the input to
-    the next plugin; the final response is returned.
-    """
+    """Run streaming ``after_streaming_response`` hooks in order on the same response."""
     for plugin in plugins:
         if not _plugin_applies(plugin, request):
             continue
         start = time.monotonic()
-        result = plugin.after_streaming_response(response)
+        response = call_after_streaming_response(plugin, response)
         _record_call(plugin, start)
-        if result is not None:
-            response = result
     return response
 
 

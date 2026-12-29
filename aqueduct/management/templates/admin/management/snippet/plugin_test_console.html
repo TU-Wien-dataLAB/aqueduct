@@ -86,8 +86,7 @@
           <label for="id_code">Plugin code:</label>
           <textarea id="id_code" name="code" rows="40" class="vLargeTextField plugin-console-input plugin-console-code"
             placeholder='class MyPlugin(PluginSnippet):
-    def before_request(self, *args, **kwargs):
-        request, token, body = args
+    def before_request(self, request, token, body):
         return body'>{{ code }}</textarea>
           <div class="help">Python class subclassing <code>PluginSnippet</code> (auto-injected, no import needed). The code editor is prefilled with the default base-class template — copy it and add your logic.</div>
         </div>
@@ -102,9 +101,9 @@
             Paste a <strong>request body</strong> (what your client sends the gateway).
             The console chains it through the plugin hooks like the real request flow:
             <ul style="margin:0.25rem 0 0 1.25rem;">
-              <li><code>before_request(*args, **kwargs)</code> is called as <code>before_request(request, token, body)</code>; a returned dict is shown as the transformed body.</li>
-              <li><code>after_response(response)</code> receives a sample response; a returned object replaces it.</li>
-              <li><code>after_streaming_response(response)</code> runs for streaming-capable endpoints (headers/status, not content).</li>
+              <li><code>before_request(request, token, body)</code> must return the body to send upstream.</li>
+              <li><code>after_response(response)</code> receives a sample response and must return a <code>RawJsonResponse</code>.</li>
+              <li><code>after_streaming_response(response)</code> runs for streaming-capable endpoints and must return the same response object. To change the content, append to <code>response.transforms</code>.</li>
             </ul>
           </div>
         </div>

@@ -13,6 +13,7 @@ from gateway.tests.test_decisions import AFTER_CALLS
 class Audit(PluginSnippet):
     def after_response(self, response):
         AFTER_CALLS.append(True)
+        return response
 """
 
 _SAMPLE_IMAGE_B64 = (

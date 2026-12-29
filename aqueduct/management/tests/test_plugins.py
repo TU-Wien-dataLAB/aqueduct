@@ -1,6 +1,7 @@
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 
+from gateway.response_type import RawJsonResponse
 from management.models import Snippet, SnippetType
 from management.plugins import (
     PluginSnippet,
@@ -22,6 +23,7 @@ class MyPlugin(PluginSnippet):
 
     def after_response(self, response):
         self.seen = response
+        return response
 """
 
 BAD_SYNTAX = "class MyPlugin(PluginSnippet):\n   def before_request(self"
@@ -33,11 +35,11 @@ class _FakeRequest:
 
 
 class PluginBaseTestCase(TestCase):
-    def test_default_hooks_are_no_ops(self):
+    def test_default_hooks_return_their_input(self):
         p = PluginSnippet()
-        self.assertIsNone(p.before_request("r", "t", "b"))
-        self.assertIsNone(p.after_response("resp"))
-        self.assertIsNone(p.after_streaming_response("resp"))
+        self.assertEqual(p.before_request("r", "t", "b"), "b")
+        self.assertEqual(p.after_response("resp"), "resp")
+        self.assertEqual(p.after_streaming_response("resp"), "resp")
 
     def test_default_endpoints_is_empty(self):
         self.assertEqual(PluginSnippet.endpoints, [])
@@ -182,6 +184,7 @@ class DispatchPluginsTestCase(TestCase):
 
         def b(request, token, body):
             calls.append("b")
+            return body
 
         plugins = [self._make(before=a), self._make(before=b)]
         body = {"x": 0}
@@ -211,15 +214,32 @@ class DispatchPluginsTestCase(TestCase):
         self.assertEqual(calls, [("a", "resp"), ("b", "resp")])
 
     def test_after_hook_replaces_response(self):
-        def a(response):
-            return {"replaced": True}
+        replacement = RawJsonResponse({"replaced": True})
+        plugins = [self._make(after=lambda r: replacement)]
+        original = RawJsonResponse({"orig": True})
+        result = after_hook(plugins, _FakeRequest("chat/completions"), original)
+        self.assertIs(result, replacement)
 
-        plugins = [self._make(after=a)]
-        result = after_hook(plugins, _FakeRequest("chat/completions"), {"orig": True})
-        self.assertEqual(result, {"replaced": True})
+    def test_before_hook_rejects_none(self):
+        plugins = [self._make(before=lambda r, t, b: None)]
+        with self.assertRaisesRegex(TypeError, "before_request must return the request body"):
+            before_hook(plugins, _FakeRequest("chat/completions"), "tok", {"x": 0})
+
+    def test_before_hook_allows_none_for_requests_without_body(self):
+        result = before_hook([PluginSnippet()], _FakeRequest("vector_stores"), "tok", None)
+        self.assertIsNone(result)
+
+    def test_after_hook_rejects_anything_but_a_json_response(self):
+        for bad in (None, {"replaced": True}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(TypeError, "RawJsonResponse"):
+                after_hook(
+                    [self._make(after=lambda r, bad=bad: bad)],
+                    _FakeRequest("chat/completions"),
+                    RawJsonResponse({"orig": True}),
+                )
 
     def test_after_hook_records_processing_time(self):
-        p = self._make(after=lambda r: None)
+        p = self._make(after=lambda r: r)
         after_hook([p], _FakeRequest("chat/completions"), "resp")
         self.assertIsInstance(p.processing_time_ms, int)
 
@@ -239,13 +259,14 @@ class DispatchPluginsTestCase(TestCase):
         self.assertEqual(result, "resp")
         self.assertEqual(seen, [("a", "resp"), ("b", "resp")])
 
-    def test_after_streaming_hook_replaces_response(self):
-        def a(response):
-            return {"wrapped": True}
-
-        plugins = [self._make(on_stream_after=a)]
-        result = after_streaming_hook(plugins, _FakeRequest("chat/completions"), "resp")
-        self.assertEqual(result, {"wrapped": True})
+    def test_after_streaming_hook_rejects_anything_but_the_same_object(self):
+        for bad in (None, "new response"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(TypeError, "the same"):
+                after_streaming_hook(
+                    [self._make(on_stream_after=lambda r, bad=bad: bad)],
+                    _FakeRequest("chat/completions"),
+                    "resp",
+                )
 
     def test_plugin_skipped_for_non_listed_endpoint(self):
         calls = []

@@ -396,6 +396,7 @@ class MyPlugin(PluginSnippet):
 
     def after_response(self, response):
         response.data["audited"] = True
+        return response
 """
 
 STREAMING_PLUGIN_CODE = """\
@@ -406,6 +407,7 @@ class MyPlugin(PluginSnippet):
 
     def after_streaming_response(self, response):
         response["X-Test"] = "ok"
+        return response
 """
 
 
@@ -434,7 +436,7 @@ class PluginConsoleTestCase(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "Plugin compiled and ran.")
         self.assertContains(resp, "before_request returned a transformed body")
-        self.assertContains(resp, "after_response ran")
+        self.assertContains(resp, "after_response changed the response")
         # The console shows clearly-labelled before/after phases with the actual
         # request body and response data so the plugin's effect is visible.
         self.assertContains(resp, "Before request")
@@ -442,6 +444,15 @@ class PluginConsoleTestCase(TestCase):
         self.assertContains(resp, "Before response")
         self.assertContains(resp, "After response")
         self.assertContains(resp, "chatcmpl-test")
+
+    def test_console_reports_hook_returning_none(self):
+        code = (
+            "class P(PluginSnippet):\n"
+            "    def before_request(self, request, token, body):\n"
+            "        body['x'] = 1\n"
+        )
+        resp = self.client.post(self.url, {"code": code, "payload": "{}"})
+        self.assertContains(resp, "before_request must return the request body, got NoneType")
 
     def test_rejects_invalid_code(self):
         resp = self.client.post(
@@ -564,7 +575,7 @@ class PluginConsoleTestCase(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "Plugin compiled and ran (streaming).")
         self.assertContains(resp, "before_request returned a transformed body")
-        self.assertContains(resp, "after_streaming_response ran; response unchanged")
+        self.assertContains(resp, "after_streaming_response changed the response")
         # The console shows clearly-labelled before/after phases with the actual
         # request body and streaming response (status/headers) so the plugin's
         # effect is visible.
@@ -592,7 +603,7 @@ class PluginConsoleTestCase(TestCase):
         self.assertContains(resp, "does not support streaming.")
         # The streaming hook must not run / succeed for a non-streaming endpoint.
         self.assertNotContains(resp, "Plugin compiled and ran (streaming).")
-        self.assertNotContains(resp, "after_streaming_response ran")
+        self.assertNotContains(resp, "after_streaming_response changed the response")
 
     def test_streaming_post_restores_selected_api(self) -> None:
         resp = self.client.post(

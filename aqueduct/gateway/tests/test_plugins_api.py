@@ -4,7 +4,7 @@ from django.test import override_settings
 
 from gateway.tests.utils import _read_streaming_response_lines
 from gateway.tests.utils.base import ChatCompletionsBase
-from management.models import Snippet, SnippetType
+from management.models import Request, Snippet, SnippetType
 from management.plugins import _plugin_class
 from mock_api.mock_configs import MockConfig
 
@@ -28,6 +28,7 @@ from gateway.tests.test_plugins_api import AFTER_CALLS
 class Audit(PluginSnippet):
     def after_response(self, response):
         AFTER_CALLS.append(True)
+        return response
 """
 
 
@@ -80,6 +81,25 @@ class Wrap(PluginSnippet):
     def after_streaming_response(self, response):
         STREAM_CALLS.append("after_streaming_response")
         return response
+"""
+
+
+STREAM_TRANSFORM_PLUGIN = """\
+class Transform(PluginSnippet):
+    def after_streaming_response(self, response):
+        def rename(chunk):
+            chunk.model = "renamed-by-plugin"
+            return chunk
+
+        response.transforms.append(rename)
+        return response
+"""
+
+
+NONE_RETURNING_PLUGIN = """\
+class Forgot(PluginSnippet):
+    def before_request(self, request, token, body):
+        body["x"] = 1
 """
 
 
@@ -204,6 +224,11 @@ class PluginGatewayIntegrationTest(ChatCompletionsBase):
         resp = self._send_chat_completion(self.MESSAGES)
         self.assertEqual(resp.status_code, 500)
 
+    def test_hook_returning_none_fails_the_request(self):
+        seed_plugin("forgot", NONE_RETURNING_PLUGIN)
+        with self.assertRaisesRegex(TypeError, "Forgot.before_request must return"):
+            self._send_chat_completion(self.MESSAGES)
+
     def test_after_hook_replaces_response(self):
         seed_plugin("replace", AFTER_REPLACING_PLUGIN)
         resp = self._send_chat_completion(self.MESSAGES)
@@ -231,3 +256,13 @@ class PluginGatewayIntegrationTest(ChatCompletionsBase):
         streamed_lines = await _read_streaming_response_lines(response)
         self.assertGreater(len(streamed_lines), 0, "Should receive at least one data chunk.")
         self.assertIn("after_streaming_response", STREAM_CALLS)
+
+    async def test_streaming_plugin_transforms_content_and_usage_is_logged(self):
+        await Snippet.objects.acreate(
+            name="transform", type=SnippetType.PLUGIN, active=True, code=STREAM_TRANSFORM_PLUGIN
+        )
+        response = await self._send_chat_completion_streaming(self.MESSAGES)
+        streamed_lines = await _read_streaming_response_lines(response)
+        self.assertIn("renamed-by-plugin", str(streamed_lines))
+        request_log = await Request.objects.alatest("id")
+        self.assertGreater(request_log.output_tokens, 0)

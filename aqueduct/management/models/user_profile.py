@@ -70,7 +70,9 @@ class UserProfile(LimitMixin, models.Model):
                 self._leave_other_orgs()
 
     def _leave_other_orgs(self) -> None:
-        dropped = self.teammembership_set.exclude(team__org_id=self.org_id)
+        dropped = self.teammembership_set.exclude(
+            Q(team__org_id=self.org_id) | Q(team__additional_orgs__pk=self.org_id)
+        )
         email = self.user.email
         for team_id, team, is_admin in dropped.values_list("team_id", "team__name", "is_admin"):
             log.info(
@@ -127,7 +129,6 @@ class UserProfile(LimitMixin, models.Model):
     def clean(self) -> None:
         """
         Validation moved from the old User model.
-        Ensures assigned teams belong to the user's profile organization.
         """
         super().clean()
         # Assumes self.org is always set due to non-nullable ForeignKey.
@@ -135,7 +136,7 @@ class UserProfile(LimitMixin, models.Model):
         # This prevents issues when accessing M2M relations before the instance is saved.
         if self.pk:
             for team in self.teams.all():  # Query M2M relationship
-                if team.org != self.org:
+                if not team.hosts_org(self.org.pk):
                     raise ValidationError(
                         f"Team '{team.name}' (Org: {team.org.name}) does not belong to "
                         f"the profile's organization '{self.org.name}'."
@@ -178,28 +179,42 @@ class UserProfile(LimitMixin, models.Model):
         return Org.objects.none()
 
     def member_teams(self, *, admin: bool = False) -> QuerySet[Team]:
-        """Teams of the own org the user is in, or is a team admin of with `admin`.
+        """Teams the user is in whose org hosts the user's org."""
 
-        A membership in a team of another org, which an org move can leave behind, grants
-        nothing.
-        """
         # One filter() call, so both conditions hold for the same membership row.
         mine = {"teammembership__is_admin": True} if admin else {}
-        return Team.objects.filter(org_id=self.org_id, teammembership__user_profile=self, **mine)
+        return Team.objects.filter(
+            Q(teammembership__user_profile=self)
+            & (Q(org_id=self.org_id) | Q(additional_orgs__pk=self.org_id)),
+            **mine,
+        ).distinct()
 
     def visible_teams(self, org: Org | None = None) -> QuerySet[Team]:
-        """Org admins see their org's teams, everyone else the teams they are in. A platform
-        admin sees `org`'s teams, or every team without one."""
+        """Org admins see their org's teams plus any hosted team they are in, everyone else
+        the teams they are in. A platform admin sees `org`'s teams, or every team without
+        one."""
         if self.is_admin():
             return Team.objects.all() if org is None else Team.objects.filter(org=org)
         if self._group is UserGroup.ORG_ADMIN:
-            return Team.objects.filter(org_id=self.org_id)
+            return Team.objects.filter(
+                Q(org_id=self.org_id)
+                | Q(teammembership__user_profile=self, additional_orgs__pk=self.org_id)
+            ).distinct()
         return self.member_teams()
 
     def managed_teams(self) -> QuerySet[Team]:
         """Teams whose settings, members and service accounts the user may change."""
-        if self._group in (UserGroup.ADMIN, UserGroup.ORG_ADMIN):
+        if self._group is UserGroup.ADMIN:
             return self.visible_teams()
+        if self._group is UserGroup.ORG_ADMIN:
+            return Team.objects.filter(
+                Q(org_id=self.org_id)
+                | Q(
+                    teammembership__user_profile=self,
+                    teammembership__is_admin=True,
+                    additional_orgs__pk=self.org_id,
+                )
+            ).distinct()
         return self.member_teams(admin=True)
 
     def own_tokens(self) -> "QuerySet[Token]":
@@ -213,14 +228,17 @@ class UserProfile(LimitMixin, models.Model):
         return self.own_tokens() | self._team_tokens(self.member_teams())
 
     def visible_tokens(self, org: Org | None = None) -> "QuerySet[Token]":
-        """Org admins see their org's keys, everyone else `my_tokens()`. A platform admin sees
-        `org`'s keys, or every key without one."""
+        """Org admins see their org's keys plus the keys of any hosted team they are in,
+        everyone else `my_tokens()`. A platform admin sees `org`'s keys, or every key
+        without one."""
         from management.models.token import Token
 
         if self.is_admin():
-            return Token.objects.all() if org is None else Token.objects.filter(_in_org(org))
+            return Token.objects.all() if org is None else Token.objects.filter(_in_org(org.pk))
         if self._group is UserGroup.ORG_ADMIN:
-            return Token.objects.filter(_in_org(self.org))
+            return Token.objects.filter(
+                _in_org(self.org_id) | Q(service_account__team__in=self.member_teams())
+            ).distinct()
         return self.my_tokens()
 
     def manageable_tokens(self) -> "QuerySet[Token]":
@@ -241,8 +259,8 @@ class UserProfile(LimitMixin, models.Model):
         return Token.objects.filter(service_account__team__in=teams)
 
 
-def _in_org(org: Org) -> Q:
-    """Keys of `org`: its teams' service-account keys and its people's personal keys."""
-    return Q(service_account__team__org=org) | Q(
-        service_account__isnull=True, user__profile__org=org
+def _in_org(org_id: int) -> Q:
+    """Keys of `org_id`: its teams' service-account keys and its people's personal keys."""
+    return Q(service_account__team__org_id=org_id) | Q(
+        service_account__isnull=True, user__profile__org_id=org_id
     )

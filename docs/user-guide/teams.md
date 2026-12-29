@@ -57,3 +57,5 @@ Below the service accounts list, you’ll see the team members. Each member has 
 Team-Admin, Org-Admin, or Admin). If you are a Team-Admin, you can promote standard users to Team-Admin. If you do not have any service accounts, you can be removed from the team.
 
 If a user is not part of a team, they can be added using the "Add Users to Team" list. Any user in the organization can be added to a team.
+Teams can also host other organizations, whose users then appear in the list too; see
+[Teams Hosting Several Organizations](admin.md#teams-hosting-several-organizations).

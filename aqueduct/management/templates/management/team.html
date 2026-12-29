@@ -139,11 +139,11 @@
                     <span class="section-label">{% translate "Add a member" %}</span>
                     {% if available_profiles %}
                         <select name="user_profile_to_add_id" class="select select-sm w-80" required>
-                            <option value="" disabled selected>{% translate "Choose a person in the organization" %}</option>
+                            <option value="" disabled selected>{% translate "Choose a person in a hosted organization" %}</option>
                             {% for profile in available_profiles %}<option value="{{ profile.id }}">{{ profile.user.email }}</option>{% endfor %}
                         </select>
                     {% else %}
-                        <span class="muted text-sm">{% translate "Everyone in the organization is already a member." %}</span>
+                        <span class="muted text-sm">{% translate "Everyone in a hosted organization is already a member." %}</span>
                     {% endif %}
                 </label>
                 {% if available_profiles %}<button type="submit" class="btn btn-sm btn-primary">{% translate "Add" %}</button>{% endif %}

@@ -297,11 +297,10 @@ class ServiceAccountTransferOwnershipView(BaseServiceAccountView, View):
             return redirect(request.path)  # Redirect back to the GET view of this transfer page
 
         try:
-            # Validate the target profile
             target_profile = get_object_or_404(
                 UserProfile.objects.select_related("user"),  # Select related user
                 id=target_profile_id,
-                org=team.org,  # Ensure target user is in the same org as the team
+                org_id__in=team.hosted_org_ids(),
             )
 
             # Ensure the target profile is actually a member of the team

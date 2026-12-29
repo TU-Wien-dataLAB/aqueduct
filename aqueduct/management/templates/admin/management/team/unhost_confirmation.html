@@ -1,0 +1,40 @@
+{% extends "admin/base_site.html" %}
+{% load admin_urls static %}
+
+{% block extrahead %}
+    {{ block.super }}
+    <script src="{% static 'admin/js/cancel.js' %}" async></script>
+{% endblock %}
+
+{% block bodyclass %}{{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} delete-confirmation{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a>
+  &rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+  &rsaquo; <a href="{% url opts|admin_urlname:'changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+  &rsaquo; <a href="{% url opts|admin_urlname:'change' team.pk %}">{{ team }}</a>
+  &rsaquo; Stop hosting
+</div>
+{% endblock %}
+
+{% block content %}
+<p>
+  Saving stops the team “{{ team }}” hosting an organization it still has members from.
+  The following members will be removed from the team:
+</p>
+<ul id="deleted-objects">
+  {% for membership in memberships %}
+  <li>{{ membership.user_profile.user.email }} ({{ membership.user_profile.org.name }}){% if membership.is_admin %}, team admin{% endif %}</li>
+  {% endfor %}
+</ul>
+<p>Service accounts they own in the team keep working; transfer them to a remaining member.</p>
+<form method="post">{% csrf_token %}
+  <div>
+    {% for name, value in fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <input type="hidden" name="_confirm_unhosting" value="1">
+    <input type="submit" value="Yes, I’m sure">
+    <a role="button" href="#" class="button cancel-link">No, take me back</a>
+  </div>
+</form>
+{% endblock %}

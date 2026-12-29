@@ -45,7 +45,14 @@ class SilkAccessTests(SimpleTestCase):
 
     def test_only_active_superusers_open_silk(self):
         project = Path(__file__).resolve().parents[2]
-        env = {**os.environ, "DJANGO_SETTINGS_MODULE": "aqueduct.settings", "SILKY_ENABLED": "True"}
+        # litellm's import loads the repo .env into os.environ, so pin the database the
+        # probe never touches rather than inherit an engine whose driver may be absent.
+        env = {
+            **os.environ,
+            "DJANGO_SETTINGS_MODULE": "aqueduct.settings",
+            "SILKY_ENABLED": "True",
+            "DATABASE_ENGINE": "django.db.backends.sqlite3",
+        }
         run = subprocess.run(
             [sys.executable, "-c", PROBE],
             cwd=project,

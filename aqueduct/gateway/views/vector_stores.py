@@ -20,6 +20,7 @@ from gateway.decorators import (
     log_request,
     parse_body,
     require_files_api_client,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -34,6 +35,9 @@ from management.models import Token, VectorStore
 @tos_accepted
 @parse_body(model=TypeAdapter(VectorStoreCreateParams))
 @log_request
+@run_plugins(
+    endpoint_key="vector_stores", pydantic_type=VectorStoreCreateParams, response_kind="json"
+)
 @catch_router_exceptions
 async def vector_stores(
     request: ASGIRequest,
@@ -161,6 +165,9 @@ async def vector_stores(
 @parse_body(model=TypeAdapter(VectorStoreUpdateParams))
 @require_files_api_client
 @log_request
+@run_plugins(
+    endpoint_key="vector_stores/id", pydantic_type=VectorStoreUpdateParams, response_kind="json"
+)
 @catch_router_exceptions
 async def vector_store(
     request: ASGIRequest,
@@ -252,6 +259,11 @@ async def vector_store(
 @parse_body(model=TypeAdapter(VectorStoreSearchParams))
 @require_files_api_client
 @log_request
+@run_plugins(
+    endpoint_key="vector_stores/id/search",
+    pydantic_type=VectorStoreSearchParams,
+    response_kind="json",
+)
 @catch_router_exceptions
 async def vector_store_search(
     request: ASGIRequest,

@@ -15,6 +15,7 @@ from gateway.decorators import (
     catch_router_exceptions,
     log_request,
     parse_body,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -60,6 +61,7 @@ async def limit_reached(batch_qs: QuerySet[Batch], limit: int) -> bool:
 @tos_accepted
 @parse_body(TypeAdapter(BatchCreateParams))
 @log_request
+@run_plugins(endpoint_key="batches", pydantic_type=BatchCreateParams, response_kind="json")
 @catch_router_exceptions
 async def batches(
     request: ASGIRequest,

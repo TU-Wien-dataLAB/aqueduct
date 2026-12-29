@@ -17,6 +17,7 @@ from gateway.decorators import (
     catch_router_exceptions,
     log_request,
     parse_body,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -68,6 +69,9 @@ def _create_local_file_with_recheck(
 @tos_accepted
 @parse_body(model=TypeAdapter(FileCreateParams))
 @log_request
+@run_plugins(
+    endpoint_key="vector_stores/id/files", pydantic_type=FileCreateParams, response_kind="json"
+)
 @catch_router_exceptions
 async def vector_store_files(
     request: ASGIRequest,
@@ -165,6 +169,9 @@ async def vector_store_files(
 @tos_accepted
 @parse_body(model=TypeAdapter(FileUpdateBody))
 @log_request
+@run_plugins(
+    endpoint_key="vector_stores/id/files/id", pydantic_type=FileUpdateBody, response_kind="json"
+)
 @catch_router_exceptions
 async def vector_store_file(
     request: ASGIRequest,

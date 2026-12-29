@@ -19,6 +19,7 @@ from gateway.decorators import (
     log_request,
     parse_body,
     resolve_alias,
+    run_plugins,
     token_authenticated,
     tos_accepted,
     validate_response_id,
@@ -47,6 +48,11 @@ from management.models import Request, Token
 @resolve_alias
 @check_model_availability
 @check_tool_availability
+@run_plugins(
+    endpoint_key="responses",
+    pydantic_type=openai.types.responses.ResponseCreateParams,
+    response_kind="json_or_streaming",
+)
 @catch_router_exceptions
 async def create_response(
     request: ASGIRequest,

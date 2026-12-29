@@ -16,6 +16,7 @@ from gateway.decorators import (
     catch_router_exceptions,
     log_request,
     parse_body,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -68,6 +69,11 @@ async def mark_orphaned_files(
 @tos_accepted
 @parse_body(model=TypeAdapter(FileBatchCreateParams))
 @log_request
+@run_plugins(
+    endpoint_key="vector_stores/id/file_batches",
+    pydantic_type=FileBatchCreateParams,
+    response_kind="json",
+)
 @catch_router_exceptions
 async def vector_store_file_batches(
     request: ASGIRequest,

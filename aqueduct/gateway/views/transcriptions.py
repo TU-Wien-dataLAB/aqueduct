@@ -20,6 +20,7 @@ from gateway.decorators import (
     log_request,
     parse_body,
     resolve_alias,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -46,6 +47,11 @@ class TranscriptionCreateParams(RootModel):  # type: ignore[type-arg]
 @check_model_rate_limits
 @resolve_alias
 @check_model_availability
+@run_plugins(
+    endpoint_key="audio/transcriptions",
+    pydantic_type=TranscriptionCreateParams,
+    response_kind="json_or_streaming",
+)
 @catch_router_exceptions
 async def transcriptions(
     request: ASGIRequest,

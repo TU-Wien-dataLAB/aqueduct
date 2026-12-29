@@ -17,6 +17,7 @@ from gateway.decorators import (
     log_request,
     parse_body,
     resolve_alias,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -57,6 +58,7 @@ class RerankRequestParams(TypedDict):
 @ensure_usage
 @resolve_alias
 @check_model_availability
+@run_plugins(endpoint_key="rerank", pydantic_type=RerankRequestParams, response_kind="json")
 @catch_router_exceptions
 async def rerank(
     request: ASGIRequest,

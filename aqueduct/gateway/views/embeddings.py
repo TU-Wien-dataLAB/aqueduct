@@ -18,6 +18,7 @@ from gateway.decorators import (
     log_request,
     parse_body,
     resolve_alias,
+    run_plugins,
     token_authenticated,
     tos_accepted,
 )
@@ -42,6 +43,11 @@ if TYPE_CHECKING:
 @ensure_usage
 @resolve_alias
 @check_model_availability
+@run_plugins(
+    endpoint_key="embeddings",
+    pydantic_type=openai.types.EmbeddingCreateParams,
+    response_kind="json",
+)
 @catch_router_exceptions
 async def embeddings(
     request: ASGIRequest,

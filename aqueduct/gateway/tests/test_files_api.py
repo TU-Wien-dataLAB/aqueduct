@@ -4,13 +4,14 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from openai.types import FileObject
 
 from aqueduct.celery import delete_expired_files_and_batches
 from gateway.config import get_router_config
+from gateway.decorators.files import extract_preview
 from gateway.tests.utils import _build_chat_headers
 from gateway.tests.utils.base import GatewayFilesTestCase
 from management.models import (
@@ -641,3 +642,30 @@ class TestCatchRouterExceptionsFiles(GatewayFilesTestCase):
 
         self.assertEqual(resp.status_code, 400)
         self.assertIn("Cannot retrieve file content", resp.json()["error"]["message"])
+
+
+class TestExtractPreview(SimpleTestCase):
+    def test_preview_is_capped_for_very_long_lines(self):
+        """Long batch lines must not produce a preview larger than the cap."""
+        content = "\n".join(["x" * 200_000] * 10).encode()
+
+        preview = extract_preview(content)
+
+        self.assertLessEqual(len(preview), 16 * 1024)
+
+    def test_preview_total_is_capped_when_many_lines_requested(self):
+        """Many long lines must hit the total cap, not just the per-line cap."""
+        content = "\n".join(["x" * 2_000] * 100).encode()
+
+        preview = extract_preview(content, num_lines=100)
+
+        self.assertLessEqual(len(preview), 16 * 1024)
+        self.assertTrue(preview.endswith("… [truncated]"))
+
+    def test_num_lines_is_clamped(self):
+        """A caller cannot request more lines than the preview maximum."""
+        content = "\n".join(["y"] * 1_000).encode()
+
+        preview = extract_preview(content, num_lines=1_000_000)
+
+        self.assertLessEqual(preview.count("\n") + 1, 100)

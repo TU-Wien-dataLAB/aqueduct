@@ -8,16 +8,24 @@ from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
 import openai
+import tiktoken
 import yaml
 from django.conf import settings
 from litellm import Router
 
 log = logging.getLogger("aqueduct")
 
+TOKENIZER_ENCODING = "o200k_base"
+
 _openai_client_cache: dict[
     tuple[str, int], tuple[asyncio.AbstractEventLoop, openai.AsyncClient]
 ] = {}
 _files_api_client_cache: dict[int, tuple[asyncio.AbstractEventLoop, openai.AsyncClient]] = {}
+
+
+@lru_cache(maxsize=1)
+def get_tokenizer() -> tiktoken.Encoding:
+    return tiktoken.get_encoding(TOKENIZER_ENCODING)
 
 
 def get_files_api_client() -> openai.AsyncClient:

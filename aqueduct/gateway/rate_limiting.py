@@ -52,13 +52,13 @@ log = logging.getLogger("aqueduct")
 WINDOWS: tuple[tuple[str, int], ...] = (("min", 60), ("hour", 3600), ("day", 86400))
 _WINDOW_FMT: dict[str, str] = {"min": "%Y%m%d%H%M", "hour": "%Y%m%d%H", "day": "%Y%m%d"}
 _PREFIX: dict[str, str] = {"min": "rl:m", "hour": "rl:h", "day": "rl:d"}
-# Message suffix per window, matching the historical "Request limit (N/min)" shape.
-_SUFFIX: dict[str, str] = {"min": "min", "hour": "hour", "day": "day"}
-# (bucket field, message label) — order is finest-metric reporting order.
+# Window name as written in a 429 message, e.g. "50 requests per minute".
+_PER: dict[str, str] = {"min": "minute", "hour": "hour", "day": "day"}
+# (bucket field, unit in a 429 message) — order is finest-metric reporting order.
 _METRICS: tuple[tuple[str, str], ...] = (
-    ("req", "Request limit"),
-    ("in", "Input token limit"),
-    ("out", "Output token limit"),
+    ("req", "requests"),
+    ("in", "input tokens"),
+    ("out", "output tokens"),
 )
 
 
@@ -102,6 +102,14 @@ def _seconds_left(window_seconds: int, now: datetime) -> int:
     return math.ceil(window_seconds - now.timestamp() % window_seconds)
 
 
+def format_limit(value: float, unit: str) -> str:
+    """Format a limit as e.g. "4500 requests", "1.5 requests" or "1 input token"."""
+    number = str(int(value)) if value == int(value) else f"{value:g}"
+    if value == 1:
+        unit = unit.replace("requests", "request").replace("tokens", "token")
+    return f"{number} {unit}"
+
+
 def _evaluate(
     windows: list[tuple[str, int, int | None, int | None, int | None]],
     buckets: dict[str, dict[str, Fraction | float]],
@@ -117,20 +125,17 @@ def _evaluate(
     first (finest) window whose limit is exceeded and do not report coarser ones
     for that metric.
 
-    The request-limit message reports ``limit x request_multiplier`` (the effective
-    request capacity for the request's model), formatted with ``:g`` to match the
-    historical "Request limit (6/min)" shape for models with a weighted multiplier.
-    Input/output token limits are reported unscaled.
+    Messages read e.g. "6 requests per minute" or "100000 input tokens per hour".
+    The request limit is reported as ``limit x request_multiplier`` (the effective
+    request capacity for the request's model); input/output token limits are unscaled.
     """
     exceeded: list[tuple[str, int]] = []
-    for field, label in _METRICS:
+    for field, unit in _METRICS:
         for (name, secs, rpm, itpm, otpm), key in zip(windows, keys, strict=True):
             limit = {"req": rpm, "in": itpm, "out": otpm}[field]
             if limit is not None and buckets[key][field] >= limit:
-                if field == "req":
-                    message = f"{label} ({limit * request_multiplier:g}/{_SUFFIX[name]})"
-                else:
-                    message = f"{label} ({limit}/{_SUFFIX[name]})"
+                shown = limit * request_multiplier if field == "req" else limit
+                message = f"{format_limit(shown, unit)} per {_PER[name]}"
                 exceeded.append((message, _seconds_left(secs, now)))
                 break  # finest exceeded window for this metric; skip coarser windows
     return exceeded

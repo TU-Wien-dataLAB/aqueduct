@@ -16,6 +16,7 @@ from gateway.rate_limiting import (
     WINDOWS,
     _bucket_key,
     check_and_reserve,
+    format_limit,
     get_per_token_usage,
     record_token_usage,
 )
@@ -87,7 +88,7 @@ class CheckAndReserveTest(RateLimitingBase):
             self.assertEqual(exceeded, [])
         allowed, exceeded = check_and_reserve(limits, TOKEN_ID, model=None)
         self.assertFalse(allowed)
-        self.assertEqual(exceeded, [("Request limit (3/min)", 15)])
+        self.assertEqual(exceeded, [("3 requests per minute", 15)])
 
     def test_weighted_budget_uses_model_multiplier(self):
         limits = LimitSet(requests_per_minute=3)
@@ -99,7 +100,7 @@ class CheckAndReserveTest(RateLimitingBase):
             allowed, exceeded = check_and_reserve(limits, TOKEN_ID, model="gpt-4.1-nano")
         self.assertFalse(allowed)
         # Message shows the effective capacity for this model: 3 x 2.0 = 6.
-        self.assertEqual(exceeded, [("Request limit (6/min)", 15)])
+        self.assertEqual(exceeded, [("6 requests per minute", 15)])
 
     def test_scaled_request_limit_in_message_for_cheap_model(self):
         """A multiplier < 1 (each request costs more budget) shows a fractional limit."""
@@ -111,7 +112,7 @@ class CheckAndReserveTest(RateLimitingBase):
             allowed, exceeded = check_and_reserve(limits, TOKEN_ID, model="expensive")
         self.assertFalse(allowed)  # bucket 4.0 >= 3
         # 3 x 0.5 = 1.5 formatted with :g.
-        self.assertEqual(exceeded, [("Request limit (1.5/min)", 15)])
+        self.assertEqual(exceeded, [("1.5 requests per minute", 15)])
 
     def test_mixed_model_weighted_budget_accumulates(self):
         limits = LimitSet(requests_per_minute=3)
@@ -132,7 +133,7 @@ class CheckAndReserveTest(RateLimitingBase):
             # cheap again: bucket 3.0 (>=3) blocked -> message scaled by cheap's 2.0
             allowed, exceeded = check_and_reserve(limits, TOKEN_ID, model="cheap")
         self.assertFalse(allowed)
-        self.assertEqual(exceeded, [("Request limit (6/min)", 15)])
+        self.assertEqual(exceeded, [("6 requests per minute", 15)])
 
     def test_input_token_limit_blocks(self):
         limits = LimitSet(input_tokens_per_minute=100)
@@ -142,7 +143,7 @@ class CheckAndReserveTest(RateLimitingBase):
             record_token_usage(TOKEN_ID, Usage(input_tokens=100, output_tokens=0))
             allowed, exceeded = check_and_reserve(limits, TOKEN_ID, model=None)
         self.assertFalse(allowed)
-        self.assertEqual(exceeded, [("Input token limit (100/min)", 60)])
+        self.assertEqual(exceeded, [("100 input tokens per minute", 60)])
 
     def test_lock_contention_fails_open_for_check(self):
         limits = LimitSet(requests_per_minute=3)
@@ -170,6 +171,16 @@ class CheckAndReserveTest(RateLimitingBase):
             allowed, exceeded = check_and_reserve(limits, TOKEN_ID, model=None)
         self.assertTrue(allowed)
         self.assertEqual(exceeded, [])
+
+
+class FormatLimitTest(SimpleTestCase):
+    def test_formats_counts_and_units(self):
+        self.assertEqual(format_limit(4500, "requests"), "4500 requests")
+        self.assertEqual(format_limit(6.0, "requests"), "6 requests")
+        self.assertEqual(format_limit(1.5, "requests"), "1.5 requests")
+        self.assertEqual(format_limit(1_000_000, "input tokens"), "1000000 input tokens")
+        self.assertEqual(format_limit(1, "requests"), "1 request")
+        self.assertEqual(format_limit(1, "output tokens"), "1 output token")
 
 
 class RecordTokenUsageTest(RateLimitingBase):
@@ -268,7 +279,7 @@ class HourDayLimitTest(RateLimitingBase):
             # 61st request in a fresh minute: minute ok, hour bucket (60) >= 60 -> blocked.
             allowed, exceeded = check_and_reserve(limits, TOKEN_ID, model=None)
         self.assertFalse(allowed)
-        self.assertEqual(exceeded, [("Request limit (60/hour)", 54 * 60)])
+        self.assertEqual(exceeded, [("60 requests per hour", 54 * 60)])
 
     def test_reports_seconds_left_per_exceeded_metric(self):
         # Requests full for the hour (2/hour), output tokens full for the minute
@@ -284,5 +295,5 @@ class HourDayLimitTest(RateLimitingBase):
             allowed, exceeded = check_and_reserve(limits, TOKEN_ID, model=None)
         self.assertFalse(allowed)
         self.assertEqual(
-            exceeded, [("Request limit (2/hour)", 54 * 60), ("Output token limit (100/min)", 60)]
+            exceeded, [("2 requests per hour", 54 * 60), ("100 output tokens per minute", 60)]
         )

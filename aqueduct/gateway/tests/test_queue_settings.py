@@ -12,7 +12,7 @@ class QueueSettingsTests(SimpleTestCase):
     def read_setting(self, name: str, **env: str) -> str:
         """The setting's value in a fresh process with only `env` set of the variables here."""
         environ = {**os.environ, "DJANGO_SETTINGS_MODULE": "aqueduct.settings"}
-        # Set but empty: left out, settings would read them from a local `.env` file.
+        # Set to empty rather than removed, or settings would read them from a local `.env` file.
         environ |= {TTL: "", OLD_TTL: "", "REDIS_QUEUE_URL": ""} | env
         code = f"from django.conf import settings; print(settings.{name})"
         result = subprocess.run(
@@ -42,3 +42,17 @@ class QueueSettingsTests(SimpleTestCase):
         ):
             with self.subTest(env=env):
                 self.assertEqual(self.read_setting("REDIS_QUEUE_URL", **env), expected)
+
+    def test_queue_db_must_be_set_if_it_cannot_be_derived(self):
+        for redis_url in ("redis://valkey:6379?db=0", "unix:///run/valkey.sock"):
+            with self.subTest(redis_url=redis_url):
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    self.read_setting("REDIS_QUEUE_URL", REDIS_URL=redis_url)
+                self.assertIn(
+                    "ImproperlyConfigured: REDIS_QUEUE_URL must be set", raised.exception.stderr
+                )
+                queue_url = "redis://queue:6379/5"
+                value = self.read_setting(
+                    "REDIS_QUEUE_URL", REDIS_URL=redis_url, REDIS_QUEUE_URL=queue_url
+                )
+                self.assertEqual(value, queue_url)

@@ -15,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from celery.schedules import crontab
 from django.core.exceptions import ImproperlyConfigured
@@ -221,8 +221,8 @@ AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT = int(
     os.getenv("AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT", "10")
 )
 
-# Lifetime of a concurrency slot (token or model) without stream progress. The second name is
-# the old one, kept as a fallback.
+# Lifetime of a concurrency slot without stream progress. The second name is the old one, kept
+# as a fallback.
 AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS = int(
     os.getenv("AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS")
     or os.getenv("AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS")
@@ -310,7 +310,13 @@ def _next_redis_db(url: str) -> str:
     Other forms (`?db=0`, `unix://`) are not supported: set `REDIS_QUEUE_URL` for them.
     """
     parts = urlsplit(url)
-    return parts._replace(path=f"/{int(parts.path.strip('/') or 0) + 1}").geturl()
+    db = parts.path.strip("/") or "0"
+    if not db.isdecimal() or "db" in parse_qs(parts.query):
+        raise ImproperlyConfigured(
+            "REDIS_QUEUE_URL must be set: its default needs a REDIS_URL that gives the DB as a "
+            "number in the path, e.g. redis://localhost:6379/0"
+        )
+    return parts._replace(path=f"/{int(db) + 1}").geturl()
 
 
 # Concurrency slots. Their own logical DB, as clearing the Django cache flushes the cache's DB.

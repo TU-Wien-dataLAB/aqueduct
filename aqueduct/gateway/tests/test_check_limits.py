@@ -558,14 +558,10 @@ class LimitCheckOrderTest(ChatCompletionsBase):
 
 
 @override_settings(
-    AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
-    AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
-    AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT=1,
-    AQUEDUCT_DEFAULT_TOKEN_CONCURRENT_REQUESTS_LIMIT=1,
-    AQUEDUCT_RATE_LIMIT_ENABLED=False,
+    AQUEDUCT_DEFAULT_TOKEN_CONCURRENT_REQUESTS_LIMIT=1, AQUEDUCT_RATE_LIMIT_ENABLED=False
 )
-class ConcurrencySwitchesAndOutageTest(ChatCompletionsBase):
-    """The switches of the two concurrency limits, and requests while Redis is down."""
+class ConcurrencyLimitSwitchesTest(ChatCompletionsBase):
+    """The settings that switch the token and model concurrency limits on and off."""
 
     async def _second_request(self):
         """A request sent while another one of the same token and model is streaming."""
@@ -603,6 +599,15 @@ class ConcurrencySwitchesAndOutageTest(ChatCompletionsBase):
                 else:
                     self.assertEqual(response.status_code, 429)
                     self.assertEqual(response.json()["error"]["code"], code)
+
+
+@override_settings(
+    AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
+    AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
+    AQUEDUCT_RATE_LIMIT_ENABLED=False,
+)
+class RedisOutageTest(ChatCompletionsBase):
+    """Requests while the Redis behind the concurrency or rate limits is unreachable."""
 
     def _disconnect_redis(self):
         self.redis.connection_pool.connection_kwargs["server"].connected = False

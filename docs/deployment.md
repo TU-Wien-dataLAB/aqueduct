@@ -359,8 +359,8 @@ disabled by default), so there is no persistent data.
 Token and model concurrency slots are Redis leases with a fixed lifetime,
 configured by `AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS` (default `600` seconds;
 the old name `AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS` still works
-as a fallback). They live in their own logical DB, set by `REDIS_QUEUE_URL`
-(default: the server of `REDIS_URL`, with the next DB number; set it yourself if
+as a fallback). The leases live in their own logical DB, set by `REDIS_QUEUE_URL`
+(default: the server of `REDIS_URL`, with the next DB number; required if
 `REDIS_URL` is a `unix://` URL or gives the DB as `?db=`), so clearing the
 Django cache does not remove them. While that Redis is unreachable, requests that
 need a slot get a 503. The lease is reserved while the request view runs and is not

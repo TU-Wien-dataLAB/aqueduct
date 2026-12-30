@@ -1,7 +1,7 @@
 """Property tests: concurrency limits for tokens and models.
 
 1. A key never holds more unexpired leases than its limit: an acquire is refused if and
-   only if one of its keys is full, and a refused acquire changes nothing.
+   only if one of the request's keys is full, and a refused acquire changes nothing.
 2. Release and refresh touch only their own lease, under all of its keys. Releasing twice is
    harmless.
 3. A lease past its TTL holds no slot, and a refresh cannot revive it; a refresh in

@@ -41,8 +41,8 @@ NO_LIMIT = -1
 
 # Each lease set is a sorted set of lease IDs scored by expiry. A request has one lease ID,
 # which the scripts add to, renew in or remove from all of its lease sets (`KEYS`) together.
-# A lease expires after the TTL in case its pod never releases it (i.e. worker failure). Expiry
-# uses Redis time, so healthy requests do not keep orphaned slots alive.
+# A lease expires after the TTL in case its pod never releases it (e.g. when the worker
+# crashes). Expiry uses Redis time, so healthy requests do not keep orphaned slots alive.
 
 # Lua: remove expired leases, then take a slot in every lease set if none is at its limit.
 # Returns 0, or the index in `KEYS` of the first full set.

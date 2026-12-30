@@ -38,7 +38,7 @@ User = get_user_model()
 
 
 async def acquire_lease(limiter: RedisConcurrencyLimiter, key: str, limit: int) -> str | None:
-    """Take a slot under `key`; the lease ID, or None if it is full."""
+    """Take a slot under `key` and return its lease ID, or None if `key` is at its limit."""
     lease = uuid4().hex
     full = await limiter.acquire(lease, {key: limit})
     return lease if full is None else None

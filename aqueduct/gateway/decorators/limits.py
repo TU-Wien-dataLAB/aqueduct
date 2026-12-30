@@ -26,6 +26,8 @@ log = logging.getLogger("aqueduct")
 
 # Retry-After (seconds) for a request rejected by a concurrency limit.
 CONCURRENCY_RETRY_AFTER = 10
+# What the Redis client raises when Redis is unreachable.
+_REDIS_UNREACHABLE = (RedisConnectionError, RedisTimeoutError)
 _MINUTE = 60
 _HOUR = 3600
 
@@ -42,6 +44,16 @@ def format_retry_after(seconds: int) -> str:
         return f"{minutes}m {secs}s" if secs else f"{minutes}m"
     hours, minutes = divmod(math.ceil(seconds / _MINUTE), 60)
     return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+
+
+def _limits_unavailable_response(token: "Token", error: Exception) -> ViewResult:
+    """The 503 for a request whose limits cannot be checked."""
+    log.error("Redis unreachable while checking limits for Token %r", token.name, exc_info=error)
+    return error_response(
+        "Usage limits cannot be checked right now. Retry later.",
+        code="limits_unavailable",
+        status=503,
+    )
 
 
 def _rejection_response(rejection: Rejection, token: "Token", model: str | None) -> ViewResult:
@@ -84,13 +96,8 @@ def check_concurrency_limits(view_func: AsyncView) -> AsyncView:
         model = (kwargs.get("pydantic_model") or {}).get("model") or None
         try:
             result = await get_scheduler().acquire(token, model)
-        except (RedisConnectionError, RedisTimeoutError):
-            log.exception("Redis unreachable for the concurrency slots of Token %r", token.name)
-            return error_response(
-                "Concurrency limits are temporarily unavailable. Retry later.",
-                code="concurrency_limits_unavailable",
-                status=503,
-            )
+        except _REDIS_UNREACHABLE as e:
+            return _limits_unavailable_response(token, e)
         if isinstance(result, Rejection):
             return _rejection_response(result, token, model)
 
@@ -144,6 +151,8 @@ def check_model_rate_limits(view_func: AsyncView) -> AsyncView:
                         status=429,
                         headers={"Retry-After": str(retry_after)},
                     )
+        except _REDIS_UNREACHABLE as e:
+            return _limits_unavailable_response(token, e)
         except Exception:
             log.exception("Error checking model rate limits for Token %r", token.name)
             return error_response("Internal gateway error checking rate limits", status=500)
@@ -172,6 +181,8 @@ def check_token_rate_limits(view_func: AsyncView) -> AsyncView:
             model = (kwargs.get("pydantic_model") or {}).get("model")
             try:
                 allowed, exceeded = await sync_to_async(check_and_reserve)(limits, token.id, model)
+            except _REDIS_UNREACHABLE as e:
+                return _limits_unavailable_response(token, e)
             except Exception as e:
                 log.exception("Error checking rate limits for Token %r: %s", token.name, e)
                 return error_response("Internal gateway error checking rate limits", status=500)

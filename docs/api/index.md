@@ -113,7 +113,7 @@ Here are some common errors and how to resolve them:
   - **Solution:** Wait for the time in the `Retry-After` header before retrying. Shared (`model_…`) limits count all users' traffic together, so they can apply even when your own usage is low. To raise your own (`key_…`) limits, contact your administrator.
 
 - **503 Service Unavailable**
-  - **Cause:** With the `code` `concurrency_limits_unavailable`, the gateway cannot reach the Redis that tracks requests in progress.
+  - **Cause:** With the `code` `limits_unavailable`, the gateway cannot reach the Redis it needs to check rate or concurrency limits.
   - **Solution:** Retry later. If it persists, contact your administrator.
 
 - **Other Errors**

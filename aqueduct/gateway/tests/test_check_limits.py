@@ -16,6 +16,7 @@ from django.test.utils import CaptureQueriesContext
 from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 from openai.types.chat import ChatCompletion
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from gateway import scheduler
@@ -613,12 +614,31 @@ class ConcurrencySwitchesAndOutageTest(ChatCompletionsBase):
         self.assertEqual(
             response.json()["error"],
             {
-                "message": "Concurrency limits are temporarily unavailable. Retry later.",
+                "message": "Usage limits cannot be checked right now. Retry later.",
                 "type": "server_error",
-                "code": "concurrency_limits_unavailable",
+                "code": "limits_unavailable",
             },
         )
         self.assertEqual(Request.objects.get().status_code, 503)
+
+    @override_settings(AQUEDUCT_RATE_LIMIT_ENABLED=True)
+    def test_cache_redis_unreachable_for_the_rate_limits_is_a_503(self):
+        Token.objects.update(requests_per_minute=100)
+        for limit, target in (
+            ("token", "gateway.decorators.limits.check_and_reserve"),
+            ("model", "gateway.decorators.limits.check_model_limit"),
+        ):
+            for error in (RedisConnectionError("refused"), RedisTimeoutError("no answer")):
+                with (
+                    self.subTest(limit=limit, error=type(error).__name__),
+                    patch("gateway.decorators.limits.get_model_rpm", return_value=100),
+                    patch(target, side_effect=error),
+                ):
+                    if limit == "model":
+                        Token.objects.update(requests_per_minute=None)
+                    response = self._send_chat_completion(self.MESSAGES, max_completion_tokens=5)
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.json()["error"]["code"], "limits_unavailable")
 
     @override_settings(
         AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=False,

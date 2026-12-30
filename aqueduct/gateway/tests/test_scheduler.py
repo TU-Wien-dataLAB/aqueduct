@@ -1,9 +1,10 @@
-"""The `Scheduler` seam: slots for (access token, model), as views get them.
+"""Tests for the `Scheduler`.
 
 Two `Scheduler` instances sharing one fake Redis server stand in for two pods.
 """
 
 import asyncio
+from unittest.mock import patch
 
 from asgiref.sync import async_to_sync, sync_to_async
 from django.http import StreamingHttpResponse
@@ -11,7 +12,13 @@ from django.test import SimpleTestCase, override_settings
 from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 
-from gateway.scheduler import RedisConcurrencyLimiter, Rejection, Scheduler
+from gateway.scheduler import (
+    RedisConcurrencyLimiter,
+    Rejection,
+    Scheduler,
+    model_concurrency_key,
+    token_concurrency_key,
+)
 from gateway.tests.utils.base import ROUTER_CONFIG_PATH
 from management.models import Token
 
@@ -128,36 +135,57 @@ class SchedulerTest(SimpleTestCase):
         for slot in (second, third):
             await slot.release()
 
-    async def test_a_stream_holds_both_slots_until_it_ends(self):
-        """A stream renews its token and model leases on each chunk and releases both when it
-        completes, fails or is closed before it starts."""
-        for outcome in ("complete", "error", "close"):
-            with self.subTest(outcome=outcome):
-                scheduler = self.pod()
-                token = Token(id=1, name="stream", concurrent_requests_limit=1)
+    async def stream_response(self, scheduler: Scheduler, token: Token, chunks):
+        """A streaming response to MODEL that holds its slots after the view has returned."""
+        reservation = await scheduler.acquire(token, MODEL)
+        async with reservation:
+            response = StreamingHttpResponse(chunks)
+            reservation.hold_for_stream(response)
+        self.assertEqual(
+            await scheduler.acquire(token, MODEL),
+            Rejection("key_concurrency_limit_exceeded", limit=1),
+        )
+        return response
 
-                async def chunks(outcome=outcome):
-                    yield b"one"
-                    if outcome == "error":
-                        raise ValueError("upstream died")
-                    yield b"two"
+    async def test_a_completed_stream_renews_and_releases_both_slots(self):
+        scheduler = self.pod()
+        token = Token(id=1, name="stream", concurrent_requests_limit=1)
 
-                slot = await scheduler.acquire(token, MODEL)
-                async with slot:
-                    response = StreamingHttpResponse(chunks())
-                    slot.hold_for_stream(response)
-                # The stream still holds both slots once the view has returned.
-                self.assertEqual(
-                    await scheduler.acquire(token, MODEL),
-                    Rejection("key_concurrency_limit_exceeded", limit=1),
-                )
-                if outcome == "close":
-                    await sync_to_async(response.close)()
-                    await asyncio.sleep(0.01)
-                elif outcome == "error":
-                    with self.assertRaises(ValueError):
-                        _ = [chunk async for chunk in response.streaming_content]
-                else:
-                    received = [chunk async for chunk in response.streaming_content]
-                    self.assertEqual(received, [b"one", b"two"])
-                await self.assert_both_slots_free(scheduler, token)
+        async def chunks():
+            yield b"one"
+            yield b"two"
+
+        response = await self.stream_response(scheduler, token, chunks())
+        limiter = scheduler._limiter
+        with patch.object(limiter, "refresh", wraps=limiter.refresh) as refresh:
+            received = [chunk async for chunk in response.streaming_content]
+        self.assertEqual(received, [b"one", b"two"])
+        keys = [token_concurrency_key(token), model_concurrency_key(MODEL)]
+        self.assertEqual([call.args[0] for call in refresh.call_args_list], keys * 2)
+        await self.assert_both_slots_free(scheduler, token)
+
+    async def test_a_failed_stream_releases_both_slots(self):
+        scheduler = self.pod()
+        token = Token(id=1, name="stream", concurrent_requests_limit=1)
+
+        async def chunks():
+            yield b"one"
+            raise ValueError("upstream died")
+
+        response = await self.stream_response(scheduler, token, chunks())
+        with self.assertRaises(ValueError):
+            _ = [chunk async for chunk in response.streaming_content]
+        await self.assert_both_slots_free(scheduler, token)
+
+    async def test_a_stream_closed_before_it_starts_releases_both_slots(self):
+        scheduler = self.pod()
+        token = Token(id=1, name="stream", concurrent_requests_limit=1)
+
+        async def chunks():
+            yield b"one"
+
+        response = await self.stream_response(scheduler, token, chunks())
+        await sync_to_async(response.close)()
+        # close() only schedules the release on this loop.
+        await asyncio.sleep(0.01)
+        await self.assert_both_slots_free(scheduler, token)

@@ -64,11 +64,11 @@ def _rejection_response(rejection: Rejection, token: "Token", model: str | None)
 
 
 def check_concurrency_limits(view_func: AsyncView) -> AsyncView:
-    """Run the view holding a concurrency slot for its access token and model.
+    """Run the view while holding concurrency slots for its access token and model.
 
-    The `Scheduler` gives the slot or refuses it (429). The slot is released as soon as a
+    If either limit is full, the request gets a 429. The slots are released as soon as a
     non-streaming response is produced, or kept for the full duration of a streaming
-    response. On an exception the slot is always released before the error propagates.
+    response. On an exception they are always released before the error propagates.
     """
 
     @wraps(view_func)
@@ -79,14 +79,14 @@ def check_concurrency_limits(view_func: AsyncView) -> AsyncView:
             return error_response("Internal server error", status=500)
 
         model = (kwargs.get("pydantic_model") or {}).get("model") or None
-        slot = await get_scheduler().acquire(token, model)
-        if isinstance(slot, Rejection):
-            return _rejection_response(slot, token, model)
+        result = await get_scheduler().acquire(token, model)
+        if isinstance(result, Rejection):
+            return _rejection_response(result, token, model)
 
-        async with slot:
+        async with result as reservation:
             response: ViewResult = await view_func(request, *args, **kwargs)
             if isinstance(response, StreamingHttpResponse):
-                slot.hold_for_stream(response)
+                reservation.hold_for_stream(response)
             return response
 
     return wrapper

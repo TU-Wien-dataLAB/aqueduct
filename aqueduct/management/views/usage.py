@@ -36,10 +36,9 @@ FIGURES = {
     "response_ms": Sum("response_time_ms", default=0),
     "responses": Count("response_time_ms"),
     "queue_ms": Sum("queue_time_ms", default=0),
-    "queued": Count("queue_time_ms"),
+    "queue_times": Count("queue_time_ms"),
 }
-"""TOTALS, and the sums and numbers of response and queue times that averages over groups
-need."""
+"""TOTALS, plus the sums and counts needed to average response and queue times."""
 STEPS: dict[str, tuple[timedelta, Any, str, str, str]] = {
     "minute": (
         timedelta(minutes=1),
@@ -209,13 +208,13 @@ def model_rows(usage: list[dict[str, Any]], link: Callable[[str], str]) -> list[
     for model, group in _grouped(usage, lambda row: row["model"]).items():
         figures = _sum(group, FIGURES)
         response_ms, responses = figures.pop("response_ms"), figures.pop("responses")
-        queue_ms, queued = figures.pop("queue_ms"), figures.pop("queued")
+        queue_ms, queue_times = figures.pop("queue_ms"), figures.pop("queue_times")
         rows.append(
             {
                 "model": model,
                 **figures,
                 "avg_ms": response_ms / responses if responses else None,
-                "avg_queue_ms": queue_ms / queued if queued else None,
+                "avg_queue_ms": queue_ms / queue_times if queue_times else None,
             }
         )
     rows = _with_shares(rows)

@@ -3,6 +3,10 @@
 Views get their slots through the `check_concurrency_limits` decorator, which asks the
 `Scheduler` for a `Reservation` and holds it for the view and, for a streaming response, until
 the stream ends. `Scheduler.acquire` takes the slots at once or refuses.
+
+A request takes a slot in up to three lease sets: its model's, its access token's, and its
+owner's on that model. The owner is a user or a service account. The owner's slot has no limit;
+it is counted for fair dispatch.
 """
 
 import asyncio
@@ -27,48 +31,75 @@ if TYPE_CHECKING:
 log = logging.getLogger("aqueduct")
 
 
-# Lua: remove expired leases for the `KEYS[1]` key, then acquire a slot if below limit.
-# ARGV[1] = limit, ARGV[2] = TTL, ARGV[3] = lease ID. Each lease expires after TTL time
-# in case the backend failed to call the release script for whatever reason (i.e. worker failure).
-# Lease expiry uses Redis time, so healthy requests do not keep orphaned slots alive.
+# Every key of the scheduler. The hash tag keeps them together on one node of a Valkey cluster,
+# which scripts with several keys need.
+KEY_PREFIX = "aqueduct:{queue}"
+
+# The limit of a lease set that is only counted.
+NO_LIMIT = -1
+
+
+# Each lease set is a sorted set of lease IDs scored by expiry. A request has one lease ID,
+# which the scripts add to, renew in or remove from all of its lease sets (`KEYS`) together.
+# A lease expires after the TTL in case its pod never releases it (i.e. worker failure). Expiry
+# uses Redis time, so healthy requests do not keep orphaned slots alive.
+
+# Lua: remove expired leases, then take a slot in every lease set if none is at its limit.
+# Returns 0, or the index in `KEYS` of the first full set.
+# ARGV[1] = lease ID, ARGV[2] = TTL, ARGV[2 + i] = limit of KEYS[i] (negative: none).
 ACQUIRE_LUA = """
 local t = redis.call('TIME')
 local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then
-    return 0
+for _, key in ipairs(KEYS) do
+    redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
 end
-redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[3])
-redis.call('EXPIRE', KEYS[1], ARGV[2])
-return 1
+for i, key in ipairs(KEYS) do
+    local limit = tonumber(ARGV[2 + i])
+    if limit >= 0 and redis.call('ZCARD', key) >= limit then
+        return i
+    end
+end
+for _, key in ipairs(KEYS) do
+    redis.call('ZADD', key, now + tonumber(ARGV[2]), ARGV[1])
+    redis.call('EXPIRE', key, ARGV[2])
+end
+return 0
 """
 
 
-# Lua: release the lease for the `KEYS[1]` key, making sure other leases are not removed.
-# ARGV[1] = lease ID.
+# Lua: release the lease in every lease set, making sure other leases are not removed.
+# Returns the number of slots freed. ARGV[1] = lease ID.
 RELEASE_LUA = """
-return redis.call('ZREM', KEYS[1], ARGV[1])
+local released = 0
+for _, key in ipairs(KEYS) do
+    released = released + redis.call('ZREM', key, ARGV[1])
+end
+return released
 """
 
 
-# Lua: extend the TTL of the lease for the `KEYS[1]` key, only if it has not expired.
+# Lua: extend the lease in every lease set, only if it has not expired in any of them.
 # ARGV[1] = lease ID, ARGV[2] = TTL.
 REFRESH_LUA = """
 local t = redis.call('TIME')
 local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
-local expiry = redis.call('ZSCORE', KEYS[1], ARGV[1])
-if not expiry or tonumber(expiry) <= now then
-    return 0
+for _, key in ipairs(KEYS) do
+    local expiry = redis.call('ZSCORE', key, ARGV[1])
+    if not expiry or tonumber(expiry) <= now then
+        return 0
+    end
 end
-redis.call('ZADD', KEYS[1], 'XX', now + tonumber(ARGV[2]), ARGV[1])
-redis.call('EXPIRE', KEYS[1], ARGV[2])
+for _, key in ipairs(KEYS) do
+    redis.call('ZADD', key, 'XX', now + tonumber(ARGV[2]), ARGV[1])
+    redis.call('EXPIRE', key, ARGV[2])
+end
 return 1
 """
 
 
 @lru_cache(maxsize=1)
 def get_redis_client() -> aioredis.Redis:
-    return aioredis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
+    return aioredis.Redis.from_url(settings.REDIS_QUEUE_URL, decode_responses=True)
 
 
 @lru_cache(maxsize=1)
@@ -80,10 +111,8 @@ def get_scheduler() -> "Scheduler":
     return Scheduler(get_limiter())
 
 
-# Separate from legacy string counters to avoid Redis WRONGTYPE errors. Drain
-# counter-based workers before deployment: mixed versions use separate pools.
 def token_concurrency_key(token: "Token") -> str:
-    return f"token:concurrency:{token.id}:leases"
+    return f"{KEY_PREFIX}:leases:token:{token.id}"
 
 
 def token_concurrency_limit(token: "Token") -> int:
@@ -104,7 +133,17 @@ def model_concurrency_name(model_name: str) -> str:
 
 
 def model_concurrency_key(model_name: str) -> str:
-    return f"model:concurrency:{model_concurrency_name(model_name)}:leases"
+    return f"{KEY_PREFIX}:leases:model:{model_concurrency_name(model_name)}"
+
+
+def owner_concurrency_key(token: "Token", model_name: str) -> str:
+    """The key of the token's owner on a model: its service account, else its user."""
+    if token.service_account_id is not None:
+        owner = f"service-account:{token.service_account_id}"
+    else:
+        # A `UserProfile` belongs to one user, whose ID is on the token.
+        owner = f"user:{token.user_id}"
+    return f"{KEY_PREFIX}:leases:owner:{owner}:{model_concurrency_name(model_name)}"
 
 
 def model_concurrency_limit(model: str) -> int:
@@ -124,23 +163,24 @@ class RedisConcurrencyLimiter:
         self.acquire_script = redis_client.register_script(ACQUIRE_LUA)
         self.release_script = redis_client.register_script(RELEASE_LUA)
         self.refresh_script = redis_client.register_script(REFRESH_LUA)
-        self.ttl = settings.AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS
+        self.ttl = settings.AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS
 
-    async def acquire(self, key: str, limit: int) -> str | None:
-        """Acquire a concurrent requests slot, returning its lease ID or None if over limit."""
-        lease = uuid4().hex
-        ok = await self.acquire_script(keys=[key], args=[limit, self.ttl, lease])
-        return lease if ok else None
+    async def acquire(self, lease: str, limits: dict[str, int]) -> str | None:
+        """Take a slot under every key of `limits`, or none and return the first full key."""
+        full: int = await self.acquire_script(
+            keys=list(limits), args=[lease, self.ttl, *limits.values()]
+        )
+        return list(limits)[full - 1] if full else None
 
-    async def refresh(self, key: str, lease: str) -> bool:
+    async def refresh(self, lease: str, keys: list[str]) -> bool:
         """Renew only the owned, unexpired lease after stream progress."""
-        ok = await self.refresh_script(keys=[key], args=[lease, self.ttl])
+        ok = await self.refresh_script(keys=keys, args=[lease, self.ttl])
         return bool(ok)
 
-    async def release(self, key: str, lease: str) -> bool:
-        """Release the concurrent requests slot for the given lease ID."""
-        ok = await self.release_script(keys=[key], args=[lease])
-        return bool(ok)
+    async def release(self, lease: str, keys: list[str]) -> bool:
+        """Release the slots of the given lease ID; False if it held none."""
+        released = await self.release_script(keys=keys, args=[lease])
+        return bool(released)
 
     async def count_unexpired(self, keys: list[str]) -> list[int]:
         """Count each key's unexpired leases; expired ones stay until the next acquire."""
@@ -162,12 +202,6 @@ class Rejection:
     limit: int
 
 
-@dataclass(frozen=True)
-class _Lease:
-    key: str
-    id: str
-
-
 class Reservation:
     """The slots one request holds, until completion or until stream progress stops.
 
@@ -176,16 +210,13 @@ class Reservation:
     renewing them on each chunk and releasing them when the stream ends or is closed.
     """
 
-    def __init__(self, limiter: RedisConcurrencyLimiter):
+    def __init__(self, limiter: RedisConcurrencyLimiter, lease: str, keys: list[str]):
         self._limiter = limiter
-        self._leases: list[_Lease] = []
+        self._lease = lease
+        self._keys = keys
         self._loop = asyncio.get_running_loop()
         self._release_task: asyncio.Task[None] | None = None
         self._streaming = False
-
-    def add(self, lease: _Lease) -> None:
-        """Hold one more lease, taken for this request."""
-        self._leases.append(lease)
 
     async def __aenter__(self) -> "Reservation":
         return self
@@ -195,23 +226,20 @@ class Reservation:
         if exc_type is not None or not self._streaming:
             await self.release()
 
-    async def _release_leases(self) -> None:
-        results = await asyncio.gather(
-            *(self._limiter.release(lease.key, lease.id) for lease in self._leases),
-            return_exceptions=True,
-        )
-        for result in results:
-            if isinstance(result, Exception):
-                log.error("Error releasing concurrency lease", exc_info=result)
+    async def _release_lease(self) -> None:
+        try:
+            await self._limiter.release(self._lease, self._keys)
+        except Exception:
+            log.exception("Error releasing concurrency lease")
 
     def _start_release(self) -> asyncio.Task[None]:
         if self._release_task is None:
-            self._release_task = asyncio.create_task(self._release_leases())
+            self._release_task = asyncio.create_task(self._release_lease())
         return self._release_task
 
     async def release(self) -> None:
         """Release once without masking an upstream error or skipping cancellation."""
-        if not self._leases:
+        if not self._keys:
             return
         task = self._start_release()
         cancelled = False
@@ -226,20 +254,16 @@ class Reservation:
             raise asyncio.CancelledError
 
     async def _renew(self) -> bool:
-        """Renew every lease after stream progress; False once any of them has expired.
+        """Renew the lease after stream progress; False once it has expired.
 
         A Redis error is logged and ignored: the lease expires by itself if it cannot be
         renewed.
         """
-        for lease in self._leases:
-            try:
-                renewed = await self._limiter.refresh(lease.key, lease.id)
-            except Exception:
-                log.warning("Error refreshing concurrency lease", exc_info=True)
-            else:
-                if not renewed:
-                    return False
-        return True
+        try:
+            return await self._limiter.refresh(self._lease, self._keys)
+        except Exception:
+            log.warning("Error refreshing concurrency lease", exc_info=True)
+            return True
 
     def _close(self) -> None:
         # Django may close a response without ever starting its async iterator.
@@ -247,7 +271,7 @@ class Reservation:
         self._loop.call_soon_threadsafe(self._start_release)
 
     async def _wrap_stream(self, stream: AsyncIterator[bytes]) -> AsyncGenerator[bytes]:
-        """Renew before forwarding non-empty chunks; stop if a lease has expired."""
+        """Renew before forwarding non-empty chunks; stop if the lease has expired."""
         try:
             async for chunk in stream:
                 if chunk and not await self._renew():
@@ -258,7 +282,7 @@ class Reservation:
 
     def hold_for_stream(self, response: StreamingHttpResponse) -> None:
         """Keep the slots until the stream completes, fails or is closed."""
-        if not self._leases:
+        if not self._keys:
             return
         streaming_content = cast("AsyncIterator[bytes]", response.streaming_content)
         response.streaming_content = self._wrap_stream(streaming_content)
@@ -269,8 +293,9 @@ class Reservation:
 class Scheduler:
     """Gives requests their concurrency slots for (access token, model).
 
-    A request takes a slot of its access token, then one of its model; it gets both or
-    neither. Either limit can be switched off in the settings.
+    A request takes a slot of its access token, its model and its owner on the model, all or
+    none. Either limit can be switched off in the settings, and its slots are then not
+    counted; the owner's slot goes with the model's.
     """
 
     def __init__(self, limiter: RedisConcurrencyLimiter):
@@ -281,27 +306,27 @@ class Scheduler:
 
         Without a model, only the token's limit applies.
         """
-        reservation = Reservation(self._limiter)
+        # In the order they are checked: a request over both limits is refused for its token's.
+        limits: dict[str, int] = {}
+        token_key = token_concurrency_key(token)
+        if settings.AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED:
+            limits[token_key] = await sync_to_async(token_concurrency_limit)(token)
+        if model and settings.AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED:
+            limits[model_concurrency_key(model)] = model_concurrency_limit(model)
+            limits[owner_concurrency_key(token, model)] = NO_LIMIT
+
+        lease = uuid4().hex
+        reservation = Reservation(self._limiter, lease, list(limits))
+        if not limits:
+            return reservation
         try:
-            if settings.AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED:
-                limit = await sync_to_async(token_concurrency_limit)(token)
-                if not await self._take(reservation, token_concurrency_key(token), limit):
-                    return Rejection("key_concurrency_limit_exceeded", limit)
-            if model and settings.AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED:
-                limit = model_concurrency_limit(model)
-                if not await self._take(reservation, model_concurrency_key(model), limit):
-                    # Both slots or neither: give back the token slot.
-                    await reservation.release()
-                    return Rejection("model_concurrency_limit_exceeded", limit)
+            full = await self._limiter.acquire(lease, limits)
         except BaseException:
+            # Redis may have taken the slots without the answer arriving.
             await reservation.release()
             raise
-        return reservation
-
-    async def _take(self, reservation: Reservation, key: str, limit: int) -> bool:
-        """Add a lease under `key` to `reservation`; False if `key` is full."""
-        lease = await self._limiter.acquire(key, limit)
-        if lease is None:
-            return False
-        reservation.add(_Lease(key, lease))
-        return True
+        if full is None:
+            return reservation
+        if full == token_key:
+            return Rejection("key_concurrency_limit_exceeded", limits[full])
+        return Rejection("model_concurrency_limit_exceeded", limits[full])

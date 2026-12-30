@@ -7,6 +7,8 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.handlers.asgi import ASGIRequest
 from django.http.response import StreamingHttpResponse
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from gateway.config import get_model_rpm, get_router_config, resolve_model
 from gateway.decorators.types import AsyncView, ViewResult
@@ -66,9 +68,10 @@ def _rejection_response(rejection: Rejection, token: "Token", model: str | None)
 def check_concurrency_limits(view_func: AsyncView) -> AsyncView:
     """Run the view while holding concurrency slots for its access token and model.
 
-    If either limit is full, the request gets a 429. The slots are released as soon as a
-    non-streaming response is produced, or kept for the full duration of a streaming
-    response. On an exception they are always released before the error propagates.
+    If either limit is full, the request gets a 429; if Redis is unreachable, a 503. The slots
+    are released as soon as a non-streaming response is produced, or kept for the full
+    duration of a streaming response. On an exception they are always released before the
+    error propagates.
     """
 
     @wraps(view_func)
@@ -79,7 +82,15 @@ def check_concurrency_limits(view_func: AsyncView) -> AsyncView:
             return error_response("Internal server error", status=500)
 
         model = (kwargs.get("pydantic_model") or {}).get("model") or None
-        result = await get_scheduler().acquire(token, model)
+        try:
+            result = await get_scheduler().acquire(token, model)
+        except (RedisConnectionError, RedisTimeoutError):
+            log.exception("Redis unreachable for the concurrency slots of Token %r", token.name)
+            return error_response(
+                "Concurrency limits are temporarily unavailable. Retry later.",
+                code="concurrency_limits_unavailable",
+                status=503,
+            )
         if isinstance(result, Rejection):
             return _rejection_response(result, token, model)
 

@@ -357,8 +357,13 @@ disabled by default), so there is no persistent data.
 ## Concurrency lease renewal
 
 Token and model concurrency slots are Redis leases with a fixed lifetime,
-configured by `AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS` (default
-`600` seconds). The lease is reserved while the request view runs and is not
+configured by `AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS` (default `600` seconds;
+the old name `AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS` still works
+as a fallback). They live in their own logical DB, set by `REDIS_QUEUE_URL`
+(default: the server of `REDIS_URL`, with the next DB number; set it yourself if
+`REDIS_URL` is a `unix://` URL or gives the DB as `?db=`), so clearing the
+Django cache does not remove them. While that Redis is unreachable, requests that
+need a slot get a 503. The lease is reserved while the request view runs and is not
 renewed on a timer.
 
 For streaming responses, each non-empty chunk renews the lease only if the same
@@ -373,7 +378,7 @@ lifetime, and silent or backpressured upstream work may continue after its
 capacity has been released. If that work later produces a chunk, the expired
 lease cannot be renewed; the gateway stops forwarding that stream.
 
-A Redis refresh error also stops forwarding. Release is best effort, as with
+A Redis refresh error does not stop the stream. Release is best effort, as with
 other cleanup paths. A reservation released after its lease expired cannot
 remove a newer reservation.
 

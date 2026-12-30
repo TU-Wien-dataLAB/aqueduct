@@ -32,7 +32,7 @@ from gateway.tests.utils import (
     _build_chat_payload,
     _read_streaming_response_lines,
 )
-from gateway.tests.utils.base import ROUTER_CONFIG_PATH, ChatCompletionsBase
+from gateway.tests.utils.base import ROUTER_CONFIG_PATH, ChatCompletionsBase, acquire_lease
 from management.models import Org, Request, ServiceAccount, Team, Token, UserProfile
 
 User = get_user_model()
@@ -557,6 +557,80 @@ class LimitCheckOrderTest(ChatCompletionsBase):
 
 
 @override_settings(
+    AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
+    AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
+    AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT=1,
+    AQUEDUCT_DEFAULT_TOKEN_CONCURRENT_REQUESTS_LIMIT=1,
+    AQUEDUCT_RATE_LIMIT_ENABLED=False,
+)
+class ConcurrencySwitchesAndOutageTest(ChatCompletionsBase):
+    """The switches of the two concurrency limits, and requests while Redis is down."""
+
+    async def _second_request(self):
+        """A request sent while another one of the same token and model is streaming."""
+        held = await self._send_chat_completion_streaming(self.MESSAGES, max_completion_tokens=5)
+        self.assertEqual(held.status_code, 200)
+        try:
+            second = await self._send_chat_completion_streaming(
+                self.MESSAGES, max_completion_tokens=5
+            )
+            if second.status_code == HTTPStatus.OK:
+                await _read_streaming_response_lines(second)
+            return second
+        finally:
+            await _read_streaming_response_lines(held)
+
+    @async_to_sync
+    async def test_each_limit_can_be_switched_off(self):
+        for token_enabled, model_enabled, code in (
+            (True, True, "key_concurrency_limit_exceeded"),
+            (False, True, "model_concurrency_limit_exceeded"),
+            (True, False, "key_concurrency_limit_exceeded"),
+            (False, False, None),
+        ):
+            with (
+                self.subTest(token=token_enabled, model=model_enabled),
+                override_settings(
+                    AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=token_enabled,
+                    AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=model_enabled,
+                ),
+                patch("gateway.scheduler.get_model_max_parallel_requests", return_value=1),
+            ):
+                response = await self._second_request()
+                if code is None:
+                    self.assertEqual(response.status_code, 200)
+                else:
+                    self.assertEqual(response.status_code, 429)
+                    self.assertEqual(response.json()["error"]["code"], code)
+
+    def _disconnect_redis(self):
+        self.redis.connection_pool.connection_kwargs["server"].connected = False
+
+    def test_redis_unreachable_is_a_503(self):
+        self._disconnect_redis()
+        response = self._send_chat_completion(self.MESSAGES, max_completion_tokens=5)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.json()["error"],
+            {
+                "message": "Concurrency limits are temporarily unavailable. Retry later.",
+                "type": "server_error",
+                "code": "concurrency_limits_unavailable",
+            },
+        )
+        self.assertEqual(Request.objects.get().status_code, 503)
+
+    @override_settings(
+        AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=False,
+        AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=False,
+    )
+    def test_without_concurrency_limits_redis_is_not_needed(self):
+        self._disconnect_redis()
+        response = self._send_chat_completion(self.MESSAGES, max_completion_tokens=5)
+        self.assertEqual(response.status_code, 200)
+
+
+@override_settings(
     AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=False,
     AQUEDUCT_DEFAULT_TOKEN_CONCURRENT_REQUESTS_LIMIT=3,
     AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
@@ -1012,7 +1086,7 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                         await sync_to_async(response.close)()
                         await redis.aclose()
 
-    @override_settings(AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS=2)
+    @override_settings(AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS=2)
     async def test_stream_progress_renews_only_its_own_lease(self):
         redis = FakeRedis(server=FakeServer(), decode_responses=True)
         limiter = RedisConcurrencyLimiter(redis)
@@ -1034,7 +1108,7 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
         task = None
         try:
             with patch("gateway.scheduler.get_limiter", return_value=limiter):
-                orphan = await limiter.acquire(key, 2)
+                orphan = await acquire_lease(limiter, key, limit=2)
                 self.assertIsNotNone(orphan)
                 response = await streaming_view(MagicMock(spec=ASGIRequest), token=token)
                 task = asyncio.create_task(consume(response))
@@ -1042,10 +1116,10 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
 
                 # Chunk progress renewed the active lease; the orphan still expired.
                 self.assertFalse(task.done())
-                replacement = await limiter.acquire(key, 2)
+                replacement = await acquire_lease(limiter, key, limit=2)
                 self.assertIsNotNone(replacement, "Chunk renewal kept the orphan alive")
-                await limiter.release(key, replacement)
-                self.assertFalse(await limiter.release(key, orphan))
+                await limiter.release(replacement, [key])
+                self.assertFalse(await limiter.release(orphan, [key]))
 
                 await asyncio.wait_for(task, timeout=2)
                 self.assertEqual(await redis.zcard(key), 0)
@@ -1055,7 +1129,7 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                 await asyncio.gather(task, return_exceptions=True)
             await redis.aclose()
 
-    @override_settings(AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS=2)
+    @override_settings(AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS=2)
     async def test_silent_view_expires_capacity_without_renewal(self):
         redis = FakeRedis(server=FakeServer(), decode_responses=True)
         limiter = RedisConcurrencyLimiter(redis)
@@ -1089,14 +1163,14 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
 
                 # No stream progress means no renewal; capacity returns at lease expiry.
                 await asyncio.sleep(2.2)
-                replacement = await limiter.acquire(key, 1)
+                replacement = await acquire_lease(limiter, key, limit=1)
                 self.assertIsNotNone(replacement, "Silent work retained capacity beyond the TTL")
 
                 finish.set()
                 await asyncio.wait_for(task, timeout=1)
                 # Late release of the expired lease must not remove the replacement.
                 self.assertIsNotNone(await redis.zscore(key, replacement))
-                await limiter.release(key, replacement)
+                await limiter.release(replacement, [key])
                 healthy = await check_concurrency_limits(healthy_view)(request, token=token)
                 self.assertEqual(healthy.status_code, 200)
         finally:
@@ -1106,7 +1180,7 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                 await asyncio.gather(task, return_exceptions=True)
             await redis.aclose()
 
-    @override_settings(AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS=2)
+    @override_settings(AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS=2)
     async def test_expired_stream_cannot_forward_after_late_renewal(self):
         redis = FakeRedis(server=FakeServer(), decode_responses=True)
         limiter = RedisConcurrencyLimiter(redis)
@@ -1130,14 +1204,14 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                 self.assertEqual(await asyncio.wait_for(anext(iterator), timeout=1), b"first")
 
                 await asyncio.sleep(2.2)
-                replacement = await limiter.acquire(key, 1)
+                replacement = await acquire_lease(limiter, key, limit=1)
                 self.assertIsNotNone(replacement)
 
                 finish.set()
                 with self.assertRaises(StopAsyncIteration):
                     await asyncio.wait_for(anext(iterator), timeout=1)
                 self.assertEqual(await redis.zcard(key), 1)
-                await limiter.release(key, replacement)
+                await limiter.release(replacement, [key])
         finally:
             finish.set()
             await redis.aclose()
@@ -1343,13 +1417,15 @@ class ModelConcurrencyLimitResolutionTest(SimpleTestCase):
                 for name in ("public", "alias", "backend-1", "backend-2"):
                     with self.subTest(name=name, default=default, model_info=model_info):
                         self.assertEqual(
-                            model_concurrency_key(name), "model:concurrency:public:leases"
+                            model_concurrency_key(name), "aqueduct:{queue}:leases:model:public"
                         )
                         self.assertEqual(model_concurrency_limit(name), expected)
 
     def test_model_concurrency_limit_uses_settings_default_for_unknown_model(self):
         with patch("gateway.config.get_router_config", return_value=self._config(default=20)):
-            self.assertEqual(model_concurrency_key("unknown"), "model:concurrency:unknown:leases")
+            self.assertEqual(
+                model_concurrency_key("unknown"), "aqueduct:{queue}:leases:model:unknown"
+            )
         self.assertEqual(
             self._decorator_limit(model="does-not-exist", default=20),
             settings.AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT,

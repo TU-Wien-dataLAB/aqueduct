@@ -11,12 +11,14 @@ from django.http import StreamingHttpResponse
 from django.test import SimpleTestCase, override_settings
 from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from gateway.scheduler import (
     RedisConcurrencyLimiter,
     Rejection,
     Scheduler,
     model_concurrency_key,
+    owner_concurrency_key,
     token_concurrency_key,
 )
 from gateway.tests.utils.base import ROUTER_CONFIG_PATH
@@ -41,7 +43,16 @@ class SchedulerTest(SimpleTestCase):
         self.addCleanup(async_to_sync(client.aclose))
         return Scheduler(RedisConcurrencyLimiter(client))
 
-    async def assert_both_slots_free(self, scheduler: Scheduler, token: Token) -> None:
+    async def slot_counts(self, scheduler: Scheduler, token: Token) -> list[int]:
+        """Slots in use: of MODEL, of `token` and of the token's owner on MODEL."""
+        keys = [
+            model_concurrency_key(MODEL),
+            token_concurrency_key(token),
+            owner_concurrency_key(token, MODEL),
+        ]
+        return await scheduler._limiter.count_unexpired(keys)
+
+    async def assert_slots_free(self, scheduler: Scheduler, token: Token) -> None:
         """`token` (limit 1) and MODEL (limit 2) each have a free slot again."""
         held = await scheduler.acquire(
             Token(id=99, name="other", concurrent_requests_limit=5), MODEL
@@ -96,6 +107,67 @@ class SchedulerTest(SimpleTestCase):
         for slot in (*held, other_model):
             await slot.release()
 
+    async def test_takes_and_releases_all_three_slots(self):
+        scheduler = self.pod()
+        token = Token(id=1, name="one", user_id=1, concurrent_requests_limit=5)
+        slot = await scheduler.acquire(token, MODEL)
+        self.assertEqual(await self.slot_counts(scheduler, token), [1, 1, 1])
+        await slot.release()
+        self.assertEqual(await self.slot_counts(scheduler, token), [0, 0, 0])
+
+    async def test_a_refused_request_reserves_nothing(self):
+        scheduler = self.pod()
+        busy = Token(id=1, name="busy", user_id=1, concurrent_requests_limit=2)
+        held = [await scheduler.acquire(busy, MODEL) for _ in range(2)]
+        other = Token(id=2, name="other", user_id=2, concurrent_requests_limit=5)
+
+        for token, reason, counts in (
+            (busy, "key_concurrency_limit_exceeded", [2, 2, 2]),
+            (other, "model_concurrency_limit_exceeded", [2, 0, 0]),
+        ):
+            with self.subTest(reason=reason):
+                self.assertEqual(await scheduler.acquire(token, MODEL), Rejection(reason, limit=2))
+                self.assertEqual(await self.slot_counts(scheduler, token), counts)
+        for slot in held:
+            await slot.release()
+
+    async def test_the_owner_is_the_user_or_the_service_account(self):
+        scheduler = self.pod()
+        laptop = Token(id=1, name="laptop", user_id=7, concurrent_requests_limit=5)
+        server = Token(id=2, name="server", user_id=7, concurrent_requests_limit=5)
+        # Created by the same user, with the user's ID as its service account's ID.
+        service = Token(
+            id=3, name="bot", user_id=7, service_account_id=7, concurrent_requests_limit=5
+        )
+        with override_settings(AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT=5):
+            slots = [await scheduler.acquire(token, MODEL) for token in (laptop, server, service)]
+        # The user's tokens count together, the service account's token on its own.
+        self.assertEqual(await self.slot_counts(scheduler, laptop), [3, 1, 2])
+        self.assertEqual(await self.slot_counts(scheduler, server), [3, 1, 2])
+        self.assertEqual(await self.slot_counts(scheduler, service), [3, 1, 1])
+        for slot in slots:
+            await slot.release()
+
+    async def test_an_interrupted_acquisition_reserves_nothing(self):
+        """Redis took the slots, but the answer never arrived."""
+        for error in (RedisTimeoutError("no answer"), asyncio.CancelledError()):
+            with self.subTest(error=type(error).__name__):
+                scheduler = self.pod()
+                limiter = scheduler._limiter
+                token = Token(id=1, name="lost", user_id=1, concurrent_requests_limit=5)
+                acquire = limiter.acquire
+
+                async def lose_answer(*args, acquire=acquire, error=error):
+                    await acquire(*args)
+                    raise error
+
+                with (
+                    patch.object(limiter, "acquire", side_effect=lose_answer),
+                    self.assertRaises(type(error)),
+                ):
+                    await scheduler.acquire(token, MODEL)
+                self.assertEqual(await self.slot_counts(scheduler, token), [0, 0, 0])
+
     async def test_a_request_without_a_model_takes_only_a_token_slot(self):
         scheduler = self.pod()
         token = Token(id=1, name="no-model", concurrent_requests_limit=1)
@@ -147,24 +219,46 @@ class SchedulerTest(SimpleTestCase):
         )
         return response
 
-    async def test_a_completed_stream_renews_and_releases_both_slots(self):
+    @override_settings(AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS=1)
+    async def test_stream_progress_renews_all_three_slots(self):
         scheduler = self.pod()
-        token = Token(id=1, name="stream", concurrent_requests_limit=1)
+        token = Token(id=1, name="stream", user_id=1, concurrent_requests_limit=1)
 
         async def chunks():
-            yield b"one"
-            yield b"two"
+            for _ in range(4):
+                await asyncio.sleep(0.4)
+                yield b"chunk"
 
         response = await self.stream_response(scheduler, token, chunks())
-        limiter = scheduler._limiter
-        with patch.object(limiter, "refresh", wraps=limiter.refresh) as refresh:
-            received = [chunk async for chunk in response.streaming_content]
-        self.assertEqual(received, [b"one", b"two"])
-        keys = [token_concurrency_key(token), model_concurrency_key(MODEL)]
-        self.assertEqual([call.args[0] for call in refresh.call_args_list], keys * 2)
-        await self.assert_both_slots_free(scheduler, token)
+        received = 0
+        async for _ in response.streaming_content:
+            received += 1
+            self.assertEqual(await self.slot_counts(scheduler, token), [1, 1, 1])
+        # The stream outlived the lease TTL.
+        self.assertEqual(received, 4)
+        self.assertEqual(await self.slot_counts(scheduler, token), [0, 0, 0])
 
-    async def test_a_failed_stream_releases_both_slots(self):
+    @override_settings(AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS=1)
+    async def test_orphaned_slots_expire_under_traffic(self):
+        dead, healthy = self.pod(), self.pod()
+        token = Token(id=1, name="shared", user_id=1, concurrent_requests_limit=2)
+        # The pod dies: this reservation is never released.
+        await dead.acquire(token, MODEL)
+
+        # Traffic more frequent than the TTL, for longer than the orphan's lifetime.
+        for _ in range(6):
+            slot = await healthy.acquire(token, MODEL)
+            self.assertNotIsInstance(slot, Rejection)
+            await asyncio.sleep(0.2)
+            await slot.release()
+
+        self.assertEqual(await self.slot_counts(healthy, token), [0, 0, 0])
+        slots = [await healthy.acquire(token, MODEL) for _ in range(2)]
+        self.assertFalse(any(isinstance(slot, Rejection) for slot in slots))
+        for slot in slots:
+            await slot.release()
+
+    async def test_a_failed_stream_releases_its_slots(self):
         scheduler = self.pod()
         token = Token(id=1, name="stream", concurrent_requests_limit=1)
 
@@ -175,9 +269,9 @@ class SchedulerTest(SimpleTestCase):
         response = await self.stream_response(scheduler, token, chunks())
         with self.assertRaises(ValueError):
             _ = [chunk async for chunk in response.streaming_content]
-        await self.assert_both_slots_free(scheduler, token)
+        await self.assert_slots_free(scheduler, token)
 
-    async def test_a_stream_closed_before_it_starts_releases_both_slots(self):
+    async def test_a_stream_closed_before_it_starts_releases_its_slots(self):
         scheduler = self.pod()
         token = Token(id=1, name="stream", concurrent_requests_limit=1)
 
@@ -188,4 +282,4 @@ class SchedulerTest(SimpleTestCase):
         await sync_to_async(response.close)()
         # close() only schedules the release on this loop.
         await asyncio.sleep(0.01)
-        await self.assert_both_slots_free(scheduler, token)
+        await self.assert_slots_free(scheduler, token)

@@ -15,6 +15,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from celery.schedules import crontab
 from django.core.exceptions import ImproperlyConfigured
@@ -211,9 +212,6 @@ AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED = (
 AQUEDUCT_DEFAULT_TOKEN_CONCURRENT_REQUESTS_LIMIT = int(
     os.getenv("AQUEDUCT_DEFAULT_TOKEN_CONCURRENT_REQUESTS_LIMIT", "3")
 )
-AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS = int(
-    os.getenv("AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS", "600")
-)
 
 # Concurrent requests per model limiting (tracked in Redis)
 AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED = (
@@ -221,6 +219,14 @@ AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED = (
 )
 AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT = int(
     os.getenv("AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT", "10")
+)
+
+# Lifetime of a concurrency slot (token or model) without stream progress. The second name is
+# the old one, kept as a fallback.
+AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS = int(
+    os.getenv("AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS")
+    or os.getenv("AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS")
+    or "600"
 )
 
 # Bearer token Prometheus sends to scrape `/metrics`. Unset or empty disables the endpoint.
@@ -296,6 +302,19 @@ TOS_GATEWAY_VALIDATION = os.getenv("TOS_GATEWAY_VALIDATION", "True").lower() == 
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", REDIS_URL)
+
+
+def _next_redis_db(url: str) -> str:
+    """The same Redis server with the logical DB after the one in the URL's path.
+
+    Other forms (`?db=0`, `unix://`) are not supported: set `REDIS_QUEUE_URL` for them.
+    """
+    parts = urlsplit(url)
+    return parts._replace(path=f"/{int(parts.path.strip('/') or 0) + 1}").geturl()
+
+
+# Concurrency slots. Their own logical DB, as clearing the Django cache flushes the cache's DB.
+REDIS_QUEUE_URL = os.environ.get("REDIS_QUEUE_URL") or _next_redis_db(REDIS_URL)
 
 CELERY_TASK_ALWAYS_EAGER = os.environ.get("CELERY_TASK_ALWAYS_EAGER", "False").lower() == "true"
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True

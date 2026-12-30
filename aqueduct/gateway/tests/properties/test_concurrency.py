@@ -1,11 +1,12 @@
 """Property tests: concurrency limits for tokens and models.
 
 1. A key never holds more unexpired leases than its limit: an acquire is refused if and
-   only if the key is full, and a refused acquire changes nothing.
-2. Release and refresh touch only their own lease. Releasing twice is harmless.
+   only if one of its keys is full, and a refused acquire changes nothing.
+2. Release and refresh touch only their own lease, under all of its keys. Releasing twice is
+   harmless.
 3. A lease past its TTL holds no slot, and a refresh cannot revive it; a refresh in
    time extends it by a full TTL.
-4. A request holds one token slot and one model slot while its view runs and while its
+4. A request holds one token, one model and one owner slot while its view runs and while its
    response streams, and nothing once it has returned, failed, been cancelled, ended
    or been closed. A refused request holds nothing.
 5. Every name of a model (public name, alias, deployment ID) shares one counter;
@@ -25,6 +26,7 @@ from http import HTTPStatus
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 from django.core.handlers.asgi import ASGIRequest
 from django.http import HttpResponse, StreamingHttpResponse
@@ -65,6 +67,7 @@ DEFAULT_MODEL_LIMIT = 2
 UNKNOWN_MODEL = "unknown-model"
 # Around the TTL's boundaries; the clock starts at a whole second, so expiries are exact.
 seconds = st.sampled_from([1, TTL - 1, TTL, TTL + 1])
+OWNER = 1  # the user both tokens of `RequestMachine` belong to
 END = object()  # what reading a stream that has ended returns
 
 
@@ -83,6 +86,14 @@ def _single_model(own_limit=None, router_default=None, aliases=()):
     names = dict.fromkeys(["model-a", "dep-a1", *aliases], "model-a")
     limit = own_limit if own_limit is not None else router_default
     return SimpleNamespace(config=config, names=names, limits={"model-a": limit})
+
+
+def _model_key(public_name):
+    return f"aqueduct:{{queue}}:leases:model:{public_name}"
+
+
+def _owner_key(public_name):
+    return f"aqueduct:{{queue}}:leases:owner:user:{OWNER}:{public_name}"
 
 
 async def _close(response):
@@ -144,6 +155,7 @@ class _FakeRedisMachine(RuleBasedStateMachine):
 
 
 KEYS = ("key-a", "key-b")
+key_sets = st.sampled_from([("key-a",), ("key-b",), KEYS])
 
 
 class LimiterMachine(_FakeRedisMachine):
@@ -163,23 +175,26 @@ class LimiterMachine(_FakeRedisMachine):
     def _sweep(self, key):
         self.held[key] = {lease: e for lease, e in self.held[key].items() if e > self.now}
 
-    @rule(target=leases, key=st.sampled_from(KEYS))
-    def acquire(self, key):
-        # The script drops expired leases first, whether or not it grants.
-        self._sweep(key)
-        lease = self.run(self.limiter.acquire(key, self.limits[key]))
-        assert (lease is not None) == (len(self.held[key]) < self.limits[key]), lease
-        if lease is None:
+    @rule(target=leases, keys=key_sets)
+    def acquire(self, keys):
+        lease = uuid4().hex
+        for key in keys:
+            self._sweep(key)
+        full = [key for key in keys if len(self.held[key]) >= self.limits[key]]
+        refused = self.run(self.limiter.acquire(lease, {key: self.limits[key] for key in keys}))
+        assert refused == (full[0] if full else None), (refused, full)
+        if full:
             return multiple()
-        self.held[key][lease] = self.now + TTL
-        return (key, lease)
+        for key in keys:
+            self.held[key][lease] = self.now + TTL
+        return (keys, lease)
 
     @rule(entry=leases)
     def release(self, entry):
-        key, lease = entry
-        expiry = self.held[key].pop(lease, None)
-        released = self.run(self.limiter.release(key, lease))
-        if expiry is None:
+        keys, lease = entry
+        expiry = max(self.held[key].pop(lease, 0) for key in keys)
+        released = self.run(self.limiter.release(lease, list(keys)))
+        if not expiry:
             assert not released, "released a lease twice"
         elif expiry > self.now:
             assert released, "a live lease was not released"
@@ -187,11 +202,12 @@ class LimiterMachine(_FakeRedisMachine):
 
     @rule(entry=leases)
     def refresh(self, entry):
-        key, lease = entry
-        live = self.held[key].get(lease, 0) > self.now
-        assert self.run(self.limiter.refresh(key, lease)) == live
+        keys, lease = entry
+        live = all(self.held[key].get(lease, 0) > self.now for key in keys)
+        assert self.run(self.limiter.refresh(lease, list(keys))) == live
         if live:
-            self.held[key][lease] = self.now + TTL
+            for key in keys:
+                self.held[key][lease] = self.now + TTL
 
     @invariant()
     def counts_match(self):
@@ -206,7 +222,7 @@ class LimiterMachine(_FakeRedisMachine):
 
 @dataclass(eq=False)
 class Held:
-    """A request that holds (or held, until it expired) a token slot and a model slot."""
+    """A request that holds (or held, until it expired) a slot of its token, model and owner."""
 
     token: int
     counter: str  # the public model name, or the unknown name itself
@@ -242,7 +258,7 @@ class RequestMachine(_FakeRedisMachine):
     def init(self, setup, token_limits):
         self.setup = setup
         self.tokens = [
-            Token(id=i, name=f"token-{i}", concurrent_requests_limit=limit)
+            Token(id=i, name=f"token-{i}", user_id=OWNER, concurrent_requests_limit=limit)
             for i, limit in enumerate(token_limits, start=1)
         ]
         return multiple(*sorted(setup.names), UNKNOWN_MODEL)
@@ -254,7 +270,9 @@ class RequestMachine(_FakeRedisMachine):
         limits = {token_concurrency_key(t): t.concurrent_requests_limit for t in self.tokens}
         for counter in [*self.setup.limits, UNKNOWN_MODEL]:
             limit = self.setup.limits.get(counter)
-            limits[f"model:concurrency:{counter}:leases"] = limit or DEFAULT_MODEL_LIMIT
+            limits[_model_key(counter)] = limit or DEFAULT_MODEL_LIMIT
+            # Not limited itself, but its requests also hold a slot of the model.
+            limits[_owner_key(counter)] = limits[_model_key(counter)]
         return limits
 
     def _live(self, **match):
@@ -284,7 +302,7 @@ class RequestMachine(_FakeRedisMachine):
     def send(self, token, name):
         held = Held(token, self._counter(name), self.now + TTL)
         token_full = self._live(token=token) >= self.tokens[token].concurrent_requests_limit
-        model_limit = self._limits()[f"model:concurrency:{held.counter}:leases"]
+        model_limit = self._limits()[_model_key(held.counter)]
         model_full = self._live(counter=held.counter) >= model_limit
         view = self._view(held)
         kwargs = {"token": self.tokens[token], "pydantic_model": {"model": name}}
@@ -376,7 +394,8 @@ class RequestMachine(_FakeRedisMachine):
         expiries: dict[str, list[float]] = {key: [] for key in limits}
         for held in self.held:
             expiries[token_concurrency_key(self.tokens[held.token])].append(held.expiry)
-            expiries[f"model:concurrency:{held.counter}:leases"].append(held.expiry)
+            expiries[_model_key(held.counter)].append(held.expiry)
+            expiries[_owner_key(held.counter)].append(held.expiry)
         self.check_counts(expiries, limits)
 
     def teardown(self):
@@ -404,7 +423,7 @@ def _replaying(machine):
 
 
 @tag("property")
-@override_settings(AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS=TTL)
+@override_settings(AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS=TTL)
 class LimiterProperties(SimpleTestCase):
     def test_limiter(self):
         run_state_machine_as_test(LimiterMachine)
@@ -412,18 +431,18 @@ class LimiterProperties(SimpleTestCase):
     def test_double_release_is_refused_and_frees_nothing(self):
         with _replaying(LimiterMachine) as state:
             state.set_limits(limits=(1, 0))
-            lease = state.acquire(key="key-a")
-            self.assertEqual(state.acquire(key="key-a"), multiple())
+            lease = state.acquire(keys=("key-a",))
+            self.assertEqual(state.acquire(keys=("key-a",)), multiple())
             state.release(entry=lease)
             state.release(entry=lease)
             state.counts_match()
-            self.assertNotEqual(state.acquire(key="key-a"), multiple())
+            self.assertNotEqual(state.acquire(keys=("key-a",)), multiple())
             state.counts_match()
 
     def test_refresh_at_the_ttl_is_refused_and_frees_the_slot(self):
         with _replaying(LimiterMachine) as state:
             state.set_limits(limits=(1, 0))
-            lease = state.acquire(key="key-a")
+            lease = state.acquire(keys=("key-a",))
             state.advance(seconds=TTL - 1)
             state.refresh(entry=lease)  # in time: a full TTL from now
             state.advance(seconds=TTL - 1)
@@ -431,15 +450,26 @@ class LimiterProperties(SimpleTestCase):
             state.advance(seconds=1)
             state.refresh(entry=lease)  # refused: expired at exactly the TTL
             state.counts_match()
-            self.assertNotEqual(state.acquire(key="key-a"), multiple())
+            self.assertNotEqual(state.acquire(keys=("key-a",)), multiple())
+            state.counts_match()
+
+    def test_a_refused_acquire_drops_expired_leases_of_every_key(self):
+        with _replaying(LimiterMachine) as state:
+            state.set_limits(limits=(0, 2))
+            expired = state.acquire(keys=("key-b",))
+            state.advance(seconds=1)
+            state.acquire(keys=("key-b",))  # keeps the key itself from expiring
+            state.advance(seconds=TTL - 1)
+            self.assertEqual(state.acquire(keys=KEYS), multiple())
+            state.release(entry=expired)
             state.counts_match()
 
     def test_late_release_leaves_the_replacement_lease(self):
         with _replaying(LimiterMachine) as state:
             state.set_limits(limits=(1, 0))
-            expired = state.acquire(key="key-a")
+            expired = state.acquire(keys=("key-a",))
             state.advance(seconds=TTL)
-            state.acquire(key="key-a")
+            state.acquire(keys=("key-a",))
             state.release(entry=expired)
             state.counts_match()
 
@@ -449,7 +479,7 @@ class LimiterProperties(SimpleTestCase):
     AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
     AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
     AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT=DEFAULT_MODEL_LIMIT,
-    AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS=TTL,
+    AQUEDUCT_CONCURRENCY_LEASE_TTL_SECONDS=TTL,
 )
 class RequestProperties(SimpleTestCase):
     def test_requests(self):
@@ -485,11 +515,11 @@ class ModelLimitProperties(SimpleTestCase):
     def test_every_name_of_a_model_shares_its_key_and_limit(self, setup):
         with patch("gateway.config.get_router_config", return_value=setup.config):
             for name, public in setup.names.items():
-                self.assertEqual(model_concurrency_key(name), f"model:concurrency:{public}:leases")
+                self.assertEqual(model_concurrency_key(name), _model_key(public))
                 expected = setup.limits[public]
                 self.assertEqual(model_concurrency_limit(name), expected or 7, name)
             unknown_key = model_concurrency_key(UNKNOWN_MODEL)
-            self.assertEqual(unknown_key, f"model:concurrency:{UNKNOWN_MODEL}:leases")
+            self.assertEqual(unknown_key, _model_key(UNKNOWN_MODEL))
             self.assertEqual(model_concurrency_limit(UNKNOWN_MODEL), 7)
             keys = {model_concurrency_key(public) for public in setup.limits}
             self.assertEqual(len(keys), len(setup.limits))

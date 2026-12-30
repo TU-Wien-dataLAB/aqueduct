@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from typing import ClassVar, Literal
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -34,6 +35,13 @@ with ROUTER_CONFIG_PATH.open() as f:
     ROUTER_CONFIG = f.read()
 
 User = get_user_model()
+
+
+async def acquire_lease(limiter: RedisConcurrencyLimiter, key: str, limit: int) -> str | None:
+    """Take a slot under `key`; the lease ID, or None if it is full."""
+    lease = uuid4().hex
+    full = await limiter.acquire(lease, {key: limit})
+    return lease if full is None else None
 
 
 @override_settings(

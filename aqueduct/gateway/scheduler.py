@@ -33,7 +33,7 @@ log = logging.getLogger("aqueduct")
 
 # Every key of the scheduler. The hash tag keeps them together on one node of a Valkey cluster,
 # which scripts with several keys need.
-KEY_PREFIX = "aqueduct:{queue}"
+KEY_PREFIX = "aq:{q}"
 
 # The limit of a lease set that is only counted.
 NO_LIMIT = -1
@@ -112,7 +112,7 @@ def get_scheduler() -> "Scheduler":
 
 
 def token_concurrency_key(token: "Token") -> str:
-    return f"{KEY_PREFIX}:leases:token:{token.id}"
+    return f"{KEY_PREFIX}:running:token:{token.id}"
 
 
 def token_concurrency_limit(token: "Token") -> int:
@@ -133,7 +133,7 @@ def model_concurrency_name(model_name: str) -> str:
 
 
 def model_concurrency_key(model_name: str) -> str:
-    return f"{KEY_PREFIX}:leases:model:{model_concurrency_name(model_name)}"
+    return f"{KEY_PREFIX}:running:model:{model_concurrency_name(model_name)}"
 
 
 def owner_concurrency_key(token: "Token", model_name: str) -> str:
@@ -143,7 +143,7 @@ def owner_concurrency_key(token: "Token", model_name: str) -> str:
     else:
         # A `UserProfile` belongs to one user, whose ID is on the token.
         owner = f"user:{token.user_id}"
-    return f"{KEY_PREFIX}:leases:owner:{owner}:{model_concurrency_name(model_name)}"
+    return f"{KEY_PREFIX}:running:owner:{model_concurrency_name(model_name)}:{owner}"
 
 
 def model_concurrency_limit(model: str) -> int:

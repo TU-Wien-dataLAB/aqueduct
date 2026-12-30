@@ -89,11 +89,11 @@ def _single_model(own_limit=None, router_default=None, aliases=()):
 
 
 def _model_key(public_name):
-    return f"aqueduct:{{queue}}:leases:model:{public_name}"
+    return f"aq:{{q}}:running:model:{public_name}"
 
 
 def _owner_key(public_name):
-    return f"aqueduct:{{queue}}:leases:owner:user:{OWNER}:{public_name}"
+    return f"aq:{{q}}:running:owner:{public_name}:user:{OWNER}"
 
 
 async def _close(response):

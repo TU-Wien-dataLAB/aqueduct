@@ -1416,16 +1416,12 @@ class ModelConcurrencyLimitResolutionTest(SimpleTestCase):
             with patch("gateway.config.get_router_config", return_value=config):
                 for name in ("public", "alias", "backend-1", "backend-2"):
                     with self.subTest(name=name, default=default, model_info=model_info):
-                        self.assertEqual(
-                            model_concurrency_key(name), "aqueduct:{queue}:leases:model:public"
-                        )
+                        self.assertEqual(model_concurrency_key(name), "aq:{q}:running:model:public")
                         self.assertEqual(model_concurrency_limit(name), expected)
 
     def test_model_concurrency_limit_uses_settings_default_for_unknown_model(self):
         with patch("gateway.config.get_router_config", return_value=self._config(default=20)):
-            self.assertEqual(
-                model_concurrency_key("unknown"), "aqueduct:{queue}:leases:model:unknown"
-            )
+            self.assertEqual(model_concurrency_key("unknown"), "aq:{q}:running:model:unknown")
         self.assertEqual(
             self._decorator_limit(model="does-not-exist", default=20),
             settings.AQUEDUCT_DEFAULT_MODEL_CONCURRENT_REQUESTS_LIMIT,

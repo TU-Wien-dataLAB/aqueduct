@@ -10,10 +10,9 @@ from pydantic import ConfigDict, RootModel, TypeAdapter
 from gateway.config import get_model_supports_response_format
 from gateway.decorators import (
     catch_router_exceptions,
+    check_concurrency_limits,
     check_model_availability,
-    check_model_concurrency_limits,
     check_model_rate_limits,
-    check_token_concurrency_limits,
     check_token_rate_limits,
     log_request,
     parse_body,
@@ -48,10 +47,9 @@ class ImageEditBody(RootModel):  # type: ignore[type-arg]
 @tos_accepted
 @parse_body(model=TypeAdapter(ImageEditBody), image_edit=True)
 @log_request
-@check_token_concurrency_limits
-@check_model_concurrency_limits
 @check_token_rate_limits
 @check_model_rate_limits
+@check_concurrency_limits
 @resolve_alias
 @check_model_availability
 @catch_router_exceptions

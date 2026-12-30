@@ -12,10 +12,9 @@ from pydantic import ConfigDict, RootModel, TypeAdapter
 
 from gateway.decorators import (
     catch_router_exceptions,
+    check_concurrency_limits,
     check_model_availability,
-    check_model_concurrency_limits,
     check_model_rate_limits,
-    check_token_concurrency_limits,
     check_token_rate_limits,
     log_request,
     parse_body,
@@ -40,10 +39,9 @@ class TranscriptionCreateParams(RootModel):  # type: ignore[type-arg]
 @tos_accepted
 @parse_body(model=TypeAdapter(TranscriptionCreateParams))
 @log_request
-@check_token_concurrency_limits
-@check_model_concurrency_limits
 @check_token_rate_limits
 @check_model_rate_limits
+@check_concurrency_limits
 @resolve_alias
 @check_model_availability
 @catch_router_exceptions

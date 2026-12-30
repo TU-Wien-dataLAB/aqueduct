@@ -18,12 +18,11 @@ from fakeredis.aioredis import FakeRedis
 from openai.types.chat import ChatCompletion
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from gateway import scheduler
 from gateway.config import get_model_max_parallel_requests
-from gateway.decorators.limits import (
+from gateway.decorators.limits import check_concurrency_limits, format_retry_after
+from gateway.scheduler import (
     RedisConcurrencyLimiter,
-    check_model_concurrency_limits,
-    check_token_concurrency_limits,
-    format_retry_after,
     model_concurrency_key,
     model_concurrency_limit,
     token_concurrency_key,
@@ -469,6 +468,16 @@ class TokenRateLimitTest(ChatCompletionsBase):
         self.assertEqual(rejected.model, self.model)
         self.assertEqual(rejected.path, self.url)
 
+    def test_logged_requests_record_queue_time(self):
+        """Served and rejected requests both log a queue time; nothing waits in line yet."""
+        self._setup_limits("token", "requests_per_minute", 1)
+        self.assertEqual(self._send_chat_completion(self.MESSAGES).status_code, 200)
+        self.assertEqual(self._send_chat_completion(self.MESSAGES).status_code, 429)
+        self.assertEqual(
+            sorted(Request.objects.values_list("status_code", "queue_time_ms")),
+            [(200, 0), (429, 0)],
+        )
+
     def test_check_rate_limits_uses_no_request_table_sql(self):
         """A rate-limited (429) request does not read ``management_request``.
 
@@ -495,6 +504,56 @@ class TokenRateLimitTest(ChatCompletionsBase):
             "check_rate_limits must not query the Request table; found: "
             + " | ".join(request_table_reads),
         )
+
+
+@override_settings(
+    AQUEDUCT_RATE_LIMIT_ENABLED=True,
+    AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
+    AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=True,
+)
+class LimitCheckOrderTest(ChatCompletionsBase):
+    """Rate limits are checked before concurrency limits, so an over-limit request
+    is rejected before it takes any slot."""
+
+    @async_to_sync
+    async def test_rate_limited_request_takes_no_slot(self):
+        token = await Token.objects.aget(key_hash=Token._hash_key(self.AQUEDUCT_ACCESS_TOKEN))
+        token.requests_per_minute = 1
+        token.concurrent_requests_limit = 1
+        await token.asave(update_fields=["requests_per_minute", "concurrent_requests_limit"])
+
+        held = await self._send_chat_completion_streaming(self.MESSAGES, max_completion_tokens=5)
+        self.assertEqual(held.status_code, 200)
+        try:
+            limiter = scheduler.get_limiter()
+            with patch.object(limiter, "acquire", wraps=limiter.acquire) as acquire:
+                blocked = await self._send_chat_completion_streaming(
+                    self.MESSAGES, max_completion_tokens=5
+                )
+            # Over both the rate limit and the concurrency limit: the rate limit wins.
+            self.assertEqual(blocked.status_code, 429)
+            self.assertEqual(blocked.json()["error"]["code"], "key_rate_limit_exceeded")
+            acquire.assert_not_called()
+        finally:
+            await _read_streaming_response_lines(held)
+
+    @async_to_sync
+    async def test_model_rate_limited_request_takes_no_slot(self):
+        with patch("gateway.decorators.limits.get_model_rpm", return_value=1):
+            first = await self._send_chat_completion_streaming(
+                self.MESSAGES, max_completion_tokens=5
+            )
+            self.assertEqual(first.status_code, 200)
+            await _read_streaming_response_lines(first)
+
+            limiter = scheduler.get_limiter()
+            with patch.object(limiter, "acquire", wraps=limiter.acquire) as acquire:
+                blocked = await self._send_chat_completion_streaming(
+                    self.MESSAGES, max_completion_tokens=5
+                )
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(blocked.json()["error"]["code"], "model_rate_limit_exceeded")
+        acquire.assert_not_called()
 
 
 @override_settings(
@@ -612,7 +671,7 @@ class TokenConcurrentRequestsLimitTest(ChatCompletionsBase):
 
         # When the view raises, the slot is released.
         with self.assertRaises(ValueError):
-            await check_token_concurrency_limits(failing_view)(request, token=token)
+            await check_concurrency_limits(failing_view)(request, token=token)
 
         # The `acquire` bumped the counter to 1; the exception path released it back to 0.
         self.assertEqual(await self.redis.zcard(token_concurrency_key(token)), 0)
@@ -707,7 +766,7 @@ class ModelConcurrentRequestsLimitTest(ChatCompletionsBase):
     @async_to_sync
     async def test_model_concurrency_limit_read_from_config(self):
         """Model's ``max_parallel_requests`` from config overrides the default from settings."""
-        with patch("gateway.decorators.limits.get_model_max_parallel_requests", return_value=1):
+        with patch("gateway.scheduler.get_model_max_parallel_requests", return_value=1):
             # 1st stream holds the single allowed request.
             first = await self._send_chat_completion_streaming(
                 self.MESSAGES, max_completion_tokens=5
@@ -757,7 +816,7 @@ class ModelConcurrentRequestsLimitTest(ChatCompletionsBase):
         """A request rejected by the model concurrency limit is logged with status 429,
         under the model name its alias resolves to."""
         token = await Token.objects.aget(key_hash=Token._hash_key(self.AQUEDUCT_ACCESS_TOKEN))
-        with patch("gateway.decorators.limits.get_model_max_parallel_requests", return_value=1):
+        with patch("gateway.scheduler.get_model_max_parallel_requests", return_value=1):
             held = await self._send_chat_completion_streaming(
                 self.MESSAGES, max_completion_tokens=5
             )
@@ -787,6 +846,7 @@ class ModelConcurrentRequestsLimitTest(ChatCompletionsBase):
 class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
     """Exercise request lifetimes without a database or an upstream API."""
 
+    @override_settings(AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=False)
     async def test_public_alias_and_deployment_ids_share_capacity(self):
         config = {
             "model_list": [
@@ -805,7 +865,7 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
         limiter = RedisConcurrencyLimiter(redis)
         seen = []
 
-        @check_model_concurrency_limits
+        @check_concurrency_limits
         async def view(request, **kwargs):
             seen.append(kwargs["pydantic_model"]["model"])
 
@@ -820,7 +880,7 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
         try:
             with (
                 patch("gateway.config.get_router_config", return_value=config),
-                patch("gateway.decorators.limits.get_limiter", return_value=limiter),
+                patch("gateway.scheduler.get_limiter", return_value=limiter),
             ):
 
                 async def send(name):
@@ -846,8 +906,14 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
             await redis.aclose()
 
     async def test_cancelled_view_restores_capacity(self):
-        for decorator in (check_token_concurrency_limits, check_model_concurrency_limits):
-            with self.subTest(decorator=decorator.__name__):
+        for limit in ("token", "model"):
+            with (
+                self.subTest(limit=limit),
+                override_settings(
+                    AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_ENABLED=limit == "token",
+                    AQUEDUCT_MODEL_CONCURRENT_REQUESTS_LIMIT_ENABLED=limit == "model",
+                ),
+            ):
                 redis = FakeRedis(server=FakeServer(), decode_responses=True)
                 limiter = RedisConcurrencyLimiter(redis)
                 token = Token(id=1, name="cancelled", concurrent_requests_limit=1)
@@ -864,18 +930,22 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                 async def healthy_view(request, **kwargs):
                     return HttpResponse()
 
-                with patch("gateway.decorators.limits.get_limiter", return_value=limiter):
-                    task = asyncio.create_task(decorator(blocked_view)(request, **kwargs))
+                with patch("gateway.scheduler.get_limiter", return_value=limiter):
+                    task = asyncio.create_task(
+                        check_concurrency_limits(blocked_view)(request, **kwargs)
+                    )
                     try:
                         # Entry into the view proves acquisition has completed.
                         await asyncio.wait_for(entered.wait(), timeout=1)
-                        rejected = await decorator(healthy_view)(request, **kwargs)
+                        rejected = await check_concurrency_limits(healthy_view)(request, **kwargs)
                         self.assertEqual(rejected.status_code, 429)
                         task.cancel()
                         with self.assertRaises(asyncio.CancelledError):
                             await task
 
-                        replacement = await decorator(healthy_view)(request, **kwargs)
+                        replacement = await check_concurrency_limits(healthy_view)(
+                            request, **kwargs
+                        )
                         self.assertEqual(replacement.status_code, 200)
                     finally:
                         finish.set()
@@ -901,18 +971,18 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                         raise ValueError("boom")
                     yield b"chunk-2"
 
-                @check_token_concurrency_limits
+                @check_concurrency_limits
                 async def streaming_view(request, *, stream=stream, **kwargs):
                     return StreamingHttpResponse(stream())
 
-                @check_token_concurrency_limits
+                @check_concurrency_limits
                 async def healthy_view(request, **kwargs):
                     return HttpResponse()
 
                 async def consume(response):
                     return [chunk async for chunk in response.streaming_content]
 
-                with patch("gateway.decorators.limits.get_limiter", return_value=limiter):
+                with patch("gateway.scheduler.get_limiter", return_value=limiter):
                     response = await streaming_view(request, token=token)
                     task = asyncio.create_task(consume(response))
                     try:
@@ -954,7 +1024,7 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                 yield b"chunk"
                 await asyncio.sleep(0.1)
 
-        @check_token_concurrency_limits
+        @check_concurrency_limits
         async def streaming_view(request, **kwargs):
             return StreamingHttpResponse(stream())
 
@@ -963,7 +1033,7 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
 
         task = None
         try:
-            with patch("gateway.decorators.limits.get_limiter", return_value=limiter):
+            with patch("gateway.scheduler.get_limiter", return_value=limiter):
                 orphan = await limiter.acquire(key, 2)
                 self.assertIsNotNone(orphan)
                 response = await streaming_view(MagicMock(spec=ASGIRequest), token=token)
@@ -1005,14 +1075,14 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
 
         task = None
         try:
-            with patch("gateway.decorators.limits.get_limiter", return_value=limiter):
+            with patch("gateway.scheduler.get_limiter", return_value=limiter):
                 task = asyncio.create_task(
-                    check_token_concurrency_limits(blocked_view)(request, token=token)
+                    check_concurrency_limits(blocked_view)(request, token=token)
                 )
                 await asyncio.wait_for(entered.wait(), timeout=1)
                 self.assertEqual(
                     (
-                        await check_token_concurrency_limits(healthy_view)(request, token=token)
+                        await check_concurrency_limits(healthy_view)(request, token=token)
                     ).status_code,
                     429,
                 )
@@ -1027,7 +1097,7 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
                 # Late release of the expired lease must not remove the replacement.
                 self.assertIsNotNone(await redis.zscore(key, replacement))
                 await limiter.release(key, replacement)
-                healthy = await check_token_concurrency_limits(healthy_view)(request, token=token)
+                healthy = await check_concurrency_limits(healthy_view)(request, token=token)
                 self.assertEqual(healthy.status_code, 200)
         finally:
             finish.set()
@@ -1049,12 +1119,12 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
             await finish.wait()
             yield b"late"
 
-        @check_token_concurrency_limits
+        @check_concurrency_limits
         async def streaming_view(request, **kwargs):
             return StreamingHttpResponse(stream())
 
         try:
-            with patch("gateway.decorators.limits.get_limiter", return_value=limiter):
+            with patch("gateway.scheduler.get_limiter", return_value=limiter):
                 response = await streaming_view(MagicMock(spec=ASGIRequest), token=token)
                 iterator = response.streaming_content
                 self.assertEqual(await asyncio.wait_for(anext(iterator), timeout=1), b"first")
@@ -1082,13 +1152,13 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
             yield b"first"
             yield b"second"
 
-        @check_token_concurrency_limits
+        @check_concurrency_limits
         async def streaming_view(request, **kwargs):
             return StreamingHttpResponse(stream())
 
         try:
             with (
-                patch("gateway.decorators.limits.get_limiter", return_value=limiter),
+                patch("gateway.scheduler.get_limiter", return_value=limiter),
                 patch.object(
                     limiter,
                     "refresh",
@@ -1118,17 +1188,17 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
         async def stream():
             yield b"chunk"
 
-        @check_token_concurrency_limits
+        @check_concurrency_limits
         async def streaming_view(request, **kwargs):
             return StreamingHttpResponse(stream())
 
-        @check_token_concurrency_limits
+        @check_concurrency_limits
         async def healthy_view(request, **kwargs):
             return HttpResponse()
 
         try:
             with (
-                patch("gateway.decorators.limits.get_limiter", return_value=limiter),
+                patch("gateway.scheduler.get_limiter", return_value=limiter),
                 patch.object(limiter, "release", side_effect=RuntimeError("release down")),
                 self.assertLogs("aqueduct", level="ERROR") as caught,
             ):
@@ -1155,15 +1225,15 @@ class ConcurrencyDecoratorLifecycleTests(SimpleTestCase):
         async def stream():
             yield b"done"
 
-        @check_token_concurrency_limits
+        @check_concurrency_limits
         async def streaming_view(request, **kwargs):
             return StreamingHttpResponse(stream())
 
-        @check_token_concurrency_limits
+        @check_concurrency_limits
         async def healthy_view(request, **kwargs):
             return HttpResponse()
 
-        with patch("gateway.decorators.limits.get_limiter", return_value=limiter):
+        with patch("gateway.scheduler.get_limiter", return_value=limiter):
             response = await streaming_view(request, token=token)
             try:
                 await sync_to_async(response.close)()

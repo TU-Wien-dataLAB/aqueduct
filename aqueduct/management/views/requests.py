@@ -33,6 +33,7 @@ SORTS = {
     "input": "input_tokens",
     "output": "output_tokens",
     "response": "response_time_ms",
+    "queue": "queue_time_ms",
 }
 """The columns the log sorts by, and their fields."""
 

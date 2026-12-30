@@ -5,7 +5,7 @@ from django.test import SimpleTestCase, override_settings
 from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 
-from gateway.decorators.limits import RedisConcurrencyLimiter
+from gateway.scheduler import RedisConcurrencyLimiter
 
 
 @override_settings(AQUEDUCT_TOKEN_CONCURRENT_REQUESTS_LIMIT_TTL_SECONDS=2)

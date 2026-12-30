@@ -35,8 +35,10 @@ FIGURES = {
     **TOTALS,
     "response_ms": Sum("response_time_ms", default=0),
     "responses": Count("response_time_ms"),
+    "queue_ms": Sum("queue_time_ms", default=0),
+    "queue_times": Count("queue_time_ms"),
 }
-"""TOTALS, and the sum and number of response times that an average over groups needs."""
+"""TOTALS, plus the sums and counts needed to average response and queue times."""
 STEPS: dict[str, tuple[timedelta, Any, str, str, str]] = {
     "minute": (
         timedelta(minutes=1),
@@ -196,7 +198,7 @@ def usage_charts(rows: list[dict[str, Any]], step: str) -> dict[str, Any]:
 
 def model_rows(usage: list[dict[str, Any]], link: Callable[[str], str]) -> list[dict[str, Any]]:
     """Each model's figures of `usage_rows`, most tokens first, with its type, share of tokens,
-    average response time and log link."""
+    average response and queue times and log link."""
     # LiteLLM treats a model without a mode as chat.
     modes = {
         m["model_name"]: (m.get("model_info") or {}).get("mode") or "chat"
@@ -206,8 +208,15 @@ def model_rows(usage: list[dict[str, Any]], link: Callable[[str], str]) -> list[
     for model, group in _grouped(usage, lambda row: row["model"]).items():
         figures = _sum(group, FIGURES)
         response_ms, responses = figures.pop("response_ms"), figures.pop("responses")
-        average = response_ms / responses if responses else None
-        rows.append({"model": model, **figures, "avg_ms": average})
+        queue_ms, queue_times = figures.pop("queue_ms"), figures.pop("queue_times")
+        rows.append(
+            {
+                "model": model,
+                **figures,
+                "avg_ms": response_ms / responses if responses else None,
+                "avg_queue_ms": queue_ms / queue_times if queue_times else None,
+            }
+        )
     rows = _with_shares(rows)
     tokens = sum(row["tokens"] for row in rows)
     for row in rows:

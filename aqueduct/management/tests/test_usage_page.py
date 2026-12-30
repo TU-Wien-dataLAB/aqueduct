@@ -126,6 +126,19 @@ class UsagePageTest(RoleWorld):
             {"gpt-4.1-nano": 1200, "whisper-1": 300, "gpt-image-1": None},
         )
 
+    def test_queue_time_averages_the_requests_that_have_one(self):
+        self.requests_in_two_orgs()
+        for queue_ms in (0, 3000):
+            Request.objects.create(
+                token=self.solo_key, model="gpt-4.1-nano", status_code=200, queue_time_ms=queue_ms
+            )
+        Request.objects.create(token=self.solo_key, model="gpt-image-1", status_code=500)
+        per_model = self.page(self.org_admin, span="1w").context["per_model"]
+        self.assertEqual(
+            {row["model"]: row["avg_queue_ms"] for row in per_model},
+            {"gpt-4.1-nano": 1500, "whisper-1": None, "gpt-image-1": None},
+        )
+
     def test_reads_the_requests_in_one_pass(self):
         self.requests_in_two_orgs()
         key_page = reverse("token_detail", args=[self.solo_key.id])

@@ -73,6 +73,11 @@ class Request(models.Model):
     response_time_ms = models.PositiveIntegerField(
         null=True, blank=True, help_text="Time taken by the API to respond, in milliseconds"
     )
+    queue_time_ms = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Time the request waited in line for a concurrency slot, in milliseconds",
+    )
     processing_time_ms = models.PositiveIntegerField(
         null=True,
         blank=True,

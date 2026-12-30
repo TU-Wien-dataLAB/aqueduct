@@ -15,7 +15,7 @@ from fakeredis.aioredis import FakeRedis
 from tos.models import TermsOfService, UserAgreement
 
 from gateway.config import get_router
-from gateway.decorators.limits import RedisConcurrencyLimiter, get_limiter, get_redis_client
+from gateway.scheduler import RedisConcurrencyLimiter, get_limiter, get_redis_client
 from gateway.tests.utils import _build_chat_headers, _build_chat_payload
 from gateway.tests.utils.test_runner import get_shared_mock_server
 from management.models import Org, Token, UserProfile
@@ -117,7 +117,7 @@ class GatewayIntegrationTestCase(TestCase):
         self.addCleanup(get_redis_client.cache_clear)
         self.addCleanup(get_limiter.cache_clear)
         limiter = RedisConcurrencyLimiter(self.redis)
-        redis_limiter_patcher = patch("gateway.decorators.limits.get_limiter", return_value=limiter)
+        redis_limiter_patcher = patch("gateway.scheduler.get_limiter", return_value=limiter)
         redis_limiter_patcher.start()
         self.addCleanup(redis_limiter_patcher.stop)
 

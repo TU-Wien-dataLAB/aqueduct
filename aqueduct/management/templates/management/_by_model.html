@@ -7,13 +7,13 @@
         </div>
         <div class="aq-scroll-x">
             <table class="table usage-table by-model">
-                <colgroup><col><col class="c-bar"><col class="c-input"><col class="c-cached"><col class="c-output"><col class="c-requests"><col class="c-failed"><col class="c-time"><col class="c-share"></colgroup>
+                <colgroup><col><col class="c-bar"><col class="c-input"><col class="c-cached"><col class="c-output"><col class="c-requests"><col class="c-failed"><col class="c-time"><col class="c-time"><col class="c-share"></colgroup>
                 <thead>
                     <tr>
                         <th>{% translate "Model" %}</th><th class="hidden min-[90rem]:table-cell">{% translate "Tokens" %}</th>
                         <th class="text-right">{% translate "Input tokens" %}</th><th class="text-right">{% translate "From cache" %}</th><th class="text-right">{% translate "Output tokens" %}</th>
                         <th class="text-right">{% translate "Requests" %}</th><th class="text-right">{% translate "Failed" %}</th>
-                        <th class="text-right">{% translate "Avg. time" %}</th><th class="text-right">{% translate "Share" %}</th>
+                        <th class="text-right">{% translate "Avg. wait" %}</th><th class="text-right">{% translate "Avg. time" %}</th><th class="text-right">{% translate "Share" %}</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -25,11 +25,12 @@
                             </td>
                             {% include "management/_token_bar.html" with busiest=per_model.0.tokens %}
                             {% include "management/_usage_cells.html" %}
+                            <td class="whitespace-nowrap text-right tabular-nums">{{ row.avg_queue_ms|duration }}</td>
                             <td class="whitespace-nowrap text-right tabular-nums">{{ row.avg_ms|duration }}</td>
                             <td class="muted text-right tabular-nums">{{ row.share }}</td>
                         </tr>
                     {% empty %}
-                        <tr><td colspan="9" class="muted">{% translate "No requests in this time frame." %}</td></tr>
+                        <tr><td colspan="10" class="muted">{% translate "No requests in this time frame." %}</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
